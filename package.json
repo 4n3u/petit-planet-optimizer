@@ -1,0 +1,9 @@
+{
+  "name": "farm-optimizer-v3.3",
+  "version": "3.3.2",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node tests/test.mjs"
+  }
+}
