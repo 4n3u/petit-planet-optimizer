@@ -1,8 +1,24 @@
-import { variance } from './model.js';
 // Penalize inequality in the two trigger types separately. Unlike Var(S_i+F_i),
 // a surplus of one type cannot cancel a deficit in the other type.
 export function fairnessVariance(solution) {
-    return variance(solution.sCrop) + variance(solution.fCrop);
+    const numerator = solution.fairnessNumerator;
+    if (typeof numerator === 'number') {
+        return numerator / (solution.k * solution.k);
+    }
+    // Plain snapshots may be received from an older build. Recompute their
+    // variance from the crop totals rather than relying on cached metadata.
+    const k = solution.sCrop.length;
+    if (!k) {
+        return 0;
+    }
+    let sumS = 0, sumF = 0, squares = 0;
+    for (let i = 0; i < k; i++) {
+        const s = solution.sCrop[i], f = solution.fCrop[i];
+        sumS += s;
+        sumF += f;
+        squares += s * s + f * f;
+    }
+    return Math.max(0, (k * squares - sumS * sumS - sumF * sumF) / (k * k));
 }
 export function dominates(left, right, epsilon = 1e-9) {
     let strictlyBetter = false;
@@ -18,34 +34,67 @@ export function dominates(left, right, epsilon = 1e-9) {
 // downsampled. For equal S/F, keep the solution with the lowest fairness V.
 export class ScoreEnvelope {
     constructor() {
+        // Increasing S, strictly decreasing F. Keep the array sorted on insert.
         this.points = [];
+        this.revision = 0;
+    }
+    lowerS(s) {
+        let low = 0, high = this.points.length;
+        while (low < high) {
+            const mid = (low + high) >>> 1;
+            if (this.points[mid].s < s) {
+                low = mid + 1;
+            }
+            else {
+                high = mid;
+            }
+        }
+        return low;
+    }
+    lowerF(f) {
+        let low = 0, high = this.points.length;
+        while (low < high) {
+            const mid = (low + high) >>> 1;
+            if (this.points[mid].f > f) {
+                low = mid + 1;
+            }
+            else {
+                high = mid;
+            }
+        }
+        return low;
     }
     candidateIndex(solution) {
-        for (let index = 0; index < this.points.length; index++) {
-            const other = this.points[index];
-            if (other.s >= solution.s && other.f >= solution.f) {
-                if (other.s === solution.s && other.f === solution.f &&
-                    fairnessVariance(solution) < other.fairness - 1e-9) {
-                    return index;
-                }
-                return -2;
+        const index = this.lowerS(solution.s);
+        const other = this.points[index];
+        if (other && other.f >= solution.f) {
+            if (other.s === solution.s && other.f === solution.f &&
+                fairnessVariance(solution) < other.fairness - 1e-9) {
+                return index;
             }
+            return -2;
         }
         return -1;
     }
     add(snapshot, index) {
-        if (index < -1)
+        if (index < -1) {
             return;
+        }
         if (index >= 0) {
             this.points[index] = snapshot;
         }
         else {
-            this.points = this.points.filter(point => !(snapshot.s >= point.s && snapshot.f >= point.f));
-            this.points.push(snapshot);
+            // Dominated points are a single contiguous range. Binary search
+            // for its bounds; insertion/deletion still costs O(A) array moves.
+            const end = this.lowerS(snapshot.s);
+            const right = end + Number(this.points[end]?.s === snapshot.s);
+            const left = Math.min(right, this.lowerF(snapshot.f));
+            this.points.splice(left, right - left, snapshot);
         }
+        this.revision++;
     }
     sorted() {
-        return [...this.points].sort((a, b) => a.s - b.s || b.f - a.f);
+        return this.points.slice();
     }
 }
 // Estimate a global knee using the largest outward distance from the chord

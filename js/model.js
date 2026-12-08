@@ -97,14 +97,22 @@ export class Tracker {
         this.grid = Uint8Array.from(grid);
         this.s = 0;
         this.f = 0;
+        // Integer sufficient statistics for all variance metrics.
+        this.sSquare = 0;
+        this.fSquare = 0;
+        this.cross = 0;
+        this.missing = k;
         this.sCell = new Int32Array(model.n);
         this.fCell = new Int32Array(model.n);
         this.sCrop = new Int32Array(k);
         this.fCrop = new Int32Array(k);
         this.count = new Int32Array(k);
         this.lineValid = new Uint8Array(model.lines.length);
-        for (const x of this.grid)
-            this.count[x]++;
+        for (const x of this.grid) {
+            if (this.count[x]++ === 0) {
+                this.missing--;
+            }
+        }
         model.lines.forEach((l, id) => {
             if (validLine(this.grid, l)) {
                 this.lineValid[id] = 1;
@@ -118,26 +126,60 @@ export class Tracker {
                 this.addF(b, 1);
             }
     }
+    // Transfer crop-level score mass while maintaining exact second moments.
+    // The cross moment also supports Var(S_i + F_i) and weighted objectives.
+    adjustCropS(crop, delta) {
+        this.sSquare += delta * (2 * this.sCrop[crop] + delta);
+        this.cross += delta * this.fCrop[crop];
+        this.sCrop[crop] += delta;
+    }
+    adjustCropF(crop, delta) {
+        this.fSquare += delta * (2 * this.fCrop[crop] + delta);
+        this.cross += delta * this.sCrop[crop];
+        this.fCrop[crop] += delta;
+    }
+    get fairnessNumerator() {
+        return this.k * (this.sSquare + this.fSquare) - this.s * this.s - this.f * this.f;
+    }
+    get fairness() {
+        return this.fairnessNumerator / (this.k * this.k);
+    }
+    scoreVariance(weightS, weightF) {
+        const k = this.k;
+        const sum = weightS * this.s + weightF * this.f;
+        const squares = weightS * weightS * this.sSquare + weightF * weightF * this.fSquare +
+            2 * weightS * weightF * this.cross;
+        return Math.max(0, (k * squares - sum * sum) / (k * k));
+    }
     addS(i, d) {
         this.sCell[i] += d;
-        this.sCrop[this.grid[i]] += d;
+        this.adjustCropS(this.grid[i], d);
         this.s += d;
     }
     addF(i, d) {
         this.fCell[i] += d;
-        this.fCrop[this.grid[i]] += d;
+        this.adjustCropF(this.grid[i], d);
         this.f += d;
     }
     set(i, v) {
         const old = this.grid[i];
         if (old === v)
             return;
-        this.count[old]--;
-        this.count[v]++;
-        this.sCrop[old] -= this.sCell[i];
-        this.sCrop[v] += this.sCell[i];
-        this.fCrop[old] -= this.fCell[i];
-        this.fCrop[v] += this.fCell[i];
+        if (--this.count[old] === 0) {
+            this.missing++;
+        }
+        if (this.count[v]++ === 0) {
+            this.missing--;
+        }
+        const s = this.sCell[i], f = this.fCell[i];
+        if (s) {
+            this.adjustCropS(old, -s);
+            this.adjustCropS(v, s);
+        }
+        if (f) {
+            this.adjustCropF(old, -f);
+            this.adjustCropF(v, f);
+        }
         this.grid[i] = v;
         for (const id of this.model.incident[i]) {
             const l = this.model.lines[id], b = +validLine(this.grid, l), d = b - this.lineValid[id];
@@ -156,7 +198,7 @@ export class Tracker {
         }
     }
     allUsed() {
-        return this.count.every(n => n > 0);
+        return this.missing === 0;
     }
     snapshot() {
         return { grid: Array.from(this.grid), s: this.s, f: this.f, sCrop: Array.from(this.sCrop), fCrop: Array.from(this.fCrop), count: Array.from(this.count) };

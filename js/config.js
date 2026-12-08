@@ -1,6 +1,6 @@
 // Set an explicit URL for custom domains or deployments outside GitHub Pages.
 // On *.github.io the repository is inferred from the host and project path.
-export const repositoryUrl = 'https://github.com/phantom0174/petit-planet-optimizer';
+export const repositoryUrl = '';
 
 export function inferRepositoryUrl(location) {
     if (repositoryUrl) {

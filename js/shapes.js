@@ -29,36 +29,77 @@ function connected(coords) {
     }
     return seen.size === coords.length;
 }
+// Frontier cells have only four possible degrees. Maintain four buckets
+// with O(1) insertion, promotion and swap-removal. Weighted selection is
+// equivalent to choosing a degree bucket then a uniform cell in that bucket.
 function grow(n, rand) {
-    const coords = [[0, 0]], set = new Set(['0,0']), bias = 1 + rand() * 4;
-    while (coords.length < n) {
-        const f = new Map();
-        for (const [r, c] of coords)
-            for (const [a, b] of dirs4) {
-                const p = [r + a, c + b], k = key(...p);
-                if (!set.has(k)) {
-                    const o = f.get(k) || { p, degree: 0 };
-                    o.degree++;
-                    f.set(k, o);
-                }
+    const coords = [[0, 0]], occupied = new Set(['0,0']);
+    const bias = 1 + rand() * 4;
+    const weights = Array.from({ length: 5 }, (_, degree) => Math.pow(degree, bias));
+    const buckets = Array.from({ length: 5 }, () => []);
+    const frontier = new Map();
+    const remove = entry => {
+        const bucket = buckets[entry.degree];
+        const tail = bucket.pop();
+        if (tail !== entry) {
+            bucket[entry.index] = tail;
+            tail.index = entry.index;
+        }
+    };
+    const insert = entry => {
+        const bucket = buckets[entry.degree];
+        entry.index = bucket.length;
+        bucket.push(entry);
+    };
+    const expand = ([r, c]) => {
+        for (const [dr, dc] of dirs4) {
+            const point = [r + dr, c + dc], id = key(...point);
+            if (occupied.has(id)) {
+                continue;
             }
-        const a = [...f.values()];
+            let entry = frontier.get(id);
+            if (entry) {
+                remove(entry);
+                entry.degree++;
+            }
+            else {
+                entry = { point, id, degree: 1, index: 0 };
+                frontier.set(id, entry);
+            }
+            insert(entry);
+        }
+    };
+    expand(coords[0]);
+    while (coords.length < n) {
         let total = 0;
-        for (const o of a) {
-            o.w = Math.pow(o.degree, bias);
-            total += o.w;
+        for (let degree = 1; degree <= 4; degree++) {
+            total += buckets[degree].length * weights[degree];
         }
         let u = rand() * total;
-        let o = a[a.length - 1];
-        for (const x of a) {
-            u -= x.w;
-            if (u < 0) {
-                o = x;
+        let entry;
+        for (let degree = 1; degree <= 4; degree++) {
+            const bucket = buckets[degree];
+            const mass = bucket.length * weights[degree];
+            if (bucket.length && u < mass) {
+                entry = bucket[Math.min(bucket.length - 1, Math.floor(u / weights[degree]))];
                 break;
             }
+            u -= mass;
         }
-        coords.push(o.p);
-        set.add(key(...o.p));
+        // Guard against roundoff at the upper endpoint.
+        if (!entry) {
+            for (let degree = 4; degree >= 1; degree--) {
+                if (buckets[degree].length) {
+                    entry = buckets[degree][buckets[degree].length - 1];
+                    break;
+                }
+            }
+        }
+        remove(entry);
+        frontier.delete(entry.id);
+        occupied.add(entry.id);
+        coords.push(entry.point);
+        expand(entry.point);
     }
     return coords;
 }
@@ -113,21 +154,38 @@ function perturb(raw, rand) {
     }
     return a;
 }
-function makeShape(coords, rule) {
+function makeShape(coords, rule, id = signature(coords)) {
     const model = buildModel(coords, rule);
     const { n, rows, cols, capS, capF } = model;
-    return { id: signature(coords), coords: model.coords, n, rows, cols, capS, capF, label: rows * cols === n ? `${rows}×${cols} 矩形` : `${rows}×${cols} 外框 · ${n} 格` };
+    return { id, coords: model.coords, n, rows, cols, capS, capF, label: rows * cols === n ? `${rows}×${cols} 矩形` : `${rows}×${cols} 外框 · ${n} 格` };
 }
 export function generateShapes(config, rand = rng(config.seed)) {
     if (config.landMode === 'rect')
         return [makeShape(rectangle(config.rows, config.cols), config.rule)];
     const N = config.tiles, limit = config.samples, shapes = new Map();
+    // Keep the parent pool sorted incrementally instead of sorting the
+    // entire sampled population at every perturbation.
+    const ranked = [];
     const add = raw => {
         if (raw.length !== N || !connected(raw))
             return;
         const s = signature(raw);
-        if (!shapes.has(s))
-            shapes.set(s, makeShape(raw, config.rule));
+        if (!shapes.has(s)) {
+            const shape = makeShape(raw, config.rule, s);
+            shapes.set(s, shape);
+            const score = shape.capS + shape.capF;
+            let low = 0, high = ranked.length;
+            while (low < high) {
+                const mid = (low + high) >>> 1;
+                if (ranked[mid].capS + ranked[mid].capF >= score) {
+                    low = mid + 1;
+                }
+                else {
+                    high = mid;
+                }
+            }
+            ranked.splice(low, 0, shape);
+        }
     };
     for (let m = 1; m * m <= N; m++)
         if (N % m === 0)
@@ -160,17 +218,16 @@ export function generateShapes(config, rand = rng(config.seed)) {
             add(points.slice(0, N).map(o => o.p));
         }
     for (let t = 0; shapes.size < limit && t < limit * 15; t++) {
-        const a = [...shapes.values()];
         let raw;
-        if (t % 5 === 0 || !a.length)
+        if (t % 5 === 0 || !ranked.length)
             raw = grow(N, rand);
         else if (t % 3 === 0 && bounds.length) {
             const [m, n] = choose(bounds, rand);
             raw = trim(m, n, N, rand, t % 3);
         }
         else {
-            a.sort((x, y) => y.capS + y.capF - x.capS - x.capF);
-            raw = choose(a.slice(0, Math.min(a.length, Math.max(5, Math.floor(a.length / 3)))), rand).coords;
+            const poolSize = Math.min(ranked.length, Math.max(5, Math.floor(ranked.length / 3)));
+            raw = ranked[Math.floor(rand() * poolSize)].coords;
             for (let i = 0; i < 1 + t % 4; i++)
                 raw = perturb(raw, rand);
         }
@@ -178,20 +235,56 @@ export function generateShapes(config, rand = rng(config.seed)) {
     }
     return [...shapes.values()];
 }
-function dominant(a, b) {
-    return a.capS >= b.capS && a.capF >= b.capF && (a.capS > b.capS || a.capF > b.capF);
+// A rectangle with equal-size rectangular crop blocks can be a much better
+// low-variance seed than a shape with a slightly larger geometric capacity.
+// Prefer compact rectangles, and prefer exact block tilings when available.
+function rectangleBaseline(shapes, k) {
+    const rectangles = shapes.filter(shape => shape.rows * shape.cols === shape.n);
+    const canTile = shape => {
+        for (let rowBlocks = 1; rowBlocks <= k; rowBlocks++) {
+            if (k % rowBlocks === 0 && shape.rows % rowBlocks === 0 &&
+                shape.cols % (k / rowBlocks) === 0) {
+                return true;
+            }
+        }
+        return false;
+    };
+    return rectangles.sort((a, b) =>
+        Number(canTile(b)) - Number(canTile(a)) ||
+        Math.abs(a.rows - a.cols) - Math.abs(b.rows - b.cols) ||
+        b.capS + b.capF - a.capS - a.capF)[0];
 }
+
 export function selectCandidates(shapes, config, limit) {
     const by = (fn) => [...shapes].sort((a, b) => fn(b) - fn(a) || b.capS + b.capF - a.capS - a.capF || a.id.localeCompare(b.id));
     const S = by(x => x.capS), F = by(x => x.capF), sum = by(x => x.capS + x.capF), w = by(x => config.weight * x.capS + (1 - config.weight) * x.capF);
     let mode = config.mode;
     if (mode === 'cropPareto')
         mode = config.cropMetric === 'S' ? 'S' : config.cropMetric === 'F' ? 'F' : 'pareto';
-    const pareto = shapes.filter(a => !shapes.some(b => dominant(b, a))).sort((a, b) => b.capS - a.capS || b.capF - a.capF);
-    const all = [];
+    // Scan equal-S groups in decreasing capacity order. Retain all ties
+    // at an undominated (capS, capF) pair, as in the original selector.
+    const pareto = [];
+    let maxF = -Infinity;
+    for (let i = 0; i < S.length;) {
+        let j = i + 1;
+        while (j < S.length && S[j].capS === S[i].capS) {
+            j++;
+        }
+        const groupMaxF = S[i].capF;
+        if (groupMaxF > maxF) {
+            for (let p = i; p < j && S[p].capF === groupMaxF; p++) {
+                pareto.push(S[p]);
+            }
+        }
+        maxF = Math.max(maxF, groupMaxF);
+        i = j;
+    }
+    const all = [], seen = new Set();
     const add = a => {
-        if (a && !all.some(x => x.id === a.id))
+        if (a && all.length < limit && !seen.has(a.id)) {
             all.push(a);
+            seen.add(a.id);
+        }
     };
     if (mode === 'S')
         add(S[0]);
@@ -209,6 +302,10 @@ export function selectCandidates(shapes, config, limit) {
         add(S[0]);
         add(F[0]);
     }
+    // Capacity alone is an unconstrained upper bound. Reserve a slot for a
+    // compact rectangle rather than letting all slots be filled by irregular
+    // high-capacity shapes. Keep the primary capacity endpoints first.
+    add(rectangleBaseline(shapes, config.k));
     if (mode === 'S' || mode === 'F') {
         const q = mode === 'S' ? S : F;
         for (const a of q)
@@ -219,7 +316,7 @@ export function selectCandidates(shapes, config, limit) {
         add(w[0]);
         for (const a of pareto)
             add(a);
-        for (let i = 0; i < shapes.length; i++) {
+        for (let i = 0; i < shapes.length && all.length < limit; i++) {
             add(S[i]);
             add(F[i]);
             add(sum[i]);

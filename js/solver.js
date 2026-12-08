@@ -1,4 +1,6 @@
 import { Tracker, variance, cropVector, buildModel } from './model.js';
+import { RelaxationState } from './relaxation.js';
+import { GapScheduler, ShapeSchedule, chooseStartingPoint, goalBucket } from './schedule.js';
 import { generateShapes, selectCandidates, rng } from './shapes.js';
 import { fairnessVariance, ScoreEnvelope, findKnee, searchObjectives, searchLimit } from './pareto.js';
 const EPS = 1e-9;
@@ -53,9 +55,15 @@ export function balanceMetric(c) {
 export function balanceValue(x, c) {
     if (c.mode === 'fairPareto' || c.maxV != null || c.balanceMetric === 'separate')
         return fairnessVariance(x);
-    if (c.balanceMetric === 'objective' && c.mode === 'weighted')
-        return variance(Array.from(x.sCrop, (s, i) => c.weight * s + (1 - c.weight) * x.fCrop[i]));
-    return variance(cropVector(x, balanceMetric(c)));
+    if (c.balanceMetric === 'objective' && c.mode === 'weighted') {
+        return typeof x.scoreVariance === 'function' ? x.scoreVariance(c.weight, 1 - c.weight)
+            : variance(Array.from(x.sCrop, (s, i) => c.weight * s + (1 - c.weight) * x.fCrop[i]));
+    }
+    const metric = balanceMetric(c);
+    if (typeof x.scoreVariance === 'function') {
+        return x.scoreVariance(Number(metric !== 'F'), Number(metric !== 'S'));
+    }
+    return variance(cropVector(x, metric));
 }
 export function objectiveVector(x, c) {
     if (c.mode === 'pareto')
@@ -83,7 +91,7 @@ export function scalar(x, c) {
     }
 }
 export function feasible(x, c) {
-    return (!c.requireAll || x.count.every(n => n > 0)) && (c.mode !== 'threshold' || x.f >= c.minF)
+    return (!c.requireAll || (typeof x.missing === 'number' ? x.missing === 0 : x.count.every(n => n > 0))) && (c.mode !== 'threshold' || x.f >= c.minF)
         && (c.mode !== 'thresholdF' || x.s >= c.minS)
         && (c.maxV == null || fairnessVariance(x) <= c.maxV + EPS);
 }
@@ -144,18 +152,15 @@ export class Archive {
     constructor(config, limit = 320) {
         this.c = config;
         this.limit = limit;
+        this.scorePareto = ['pareto', 'fairPareto', 'threshold', 'thresholdF'].includes(config.mode);
+        this.multi = ['pareto', 'fairPareto', 'cropPareto'].includes(config.mode);
+        this.bounded = ['pareto', 'threshold', 'thresholdF'].includes(config.mode);
         this.items = [];
         this.best = null;
         this.byShape = new Map();
         this.truncated = false;
         this.version = 0;
         this.envelope = new ScoreEnvelope();
-    }
-    get scorePareto() {
-        return ['pareto', 'fairPareto', 'threshold', 'thresholdF'].includes(this.c.mode);
-    }
-    get multi() {
-        return ['pareto', 'fairPareto', 'cropPareto'].includes(this.c.mode);
     }
     consider(t, shapeId) {
         const c = this.c;
@@ -165,10 +170,13 @@ export class Archive {
         const prev = this.byShape.get(shapeId), betterShape = compare(t, prev, c) > 0, better = compare(t, this.best, c) > 0;
         const envelopeIndex = this.scorePareto ? this.envelope.candidateIndex(t) : -2;
         let vec = null, eq = -1, added = false;
-        const bounded = c.mode === 'pareto' || c.mode === 'threshold' || c.mode === 'thresholdF';
+        const bounded = this.bounded;
         if (bounded) {
             // Under a fixed V cap, keep just the uncapped 2D envelope.
             // No 3D dominance scans or crowding-thinning are necessary.
+            if (!(betterShape || better || envelopeIndex >= -1)) {
+                return false;
+            }
             vec = [t.s, t.f];
         }
         else if (this.multi) {
@@ -198,9 +206,9 @@ export class Archive {
             return false;
         const snap = typeof t.snapshot === 'function' ? t.snapshot() : { ...t, grid: [...t.grid], sCrop: [...t.sCrop], fCrop: [...t.fCrop], count: [...t.count] };
         snap.shapeId = shapeId;
-        snap.variance = balanceValue(snap, c);
-        snap.fairness = fairnessVariance(snap);
-        snap.feasible = feasible(snap, c);
+        snap.variance = balanceValue(t, c);
+        snap.fairness = fairnessVariance(t);
+        snap.feasible = true;
         snap.vec = vec;
         if (envelopeIndex >= -1) {
             this.envelope.add(snap, envelopeIndex);
@@ -218,8 +226,12 @@ export class Archive {
                 this.items = this.items.filter(p => !dominates(vec, p.vec));
                 this.items.push(snap);
             }
-            if (this.items.length > this.limit)
+            // Small archives retain their exact limit; larger approximate
+            // archives amortize crowding sorts over a batch of insertions.
+            const headroom = this.limit >= 128 ? Math.min(64, Math.ceil(this.limit / 8)) : 0;
+            if (this.items.length > this.limit + headroom) {
                 this.thin();
+            }
         }
         this.version++;
         return true;
@@ -236,14 +248,17 @@ export class Archive {
             for (let i = 1; i < n - 1; i++)
                 dist[ix[i]] += (a[ix[i + 1]].vec[j] - a[ix[i - 1]].vec[j]) / range;
         }
-        let drop = 0;
-        for (let i = 1; i < n; i++)
-            if (dist[i] < dist[drop])
-                drop = i;
-        this.items.splice(drop, 1);
+        // Rank once and drop the lowest crowding entries in a batch. This
+        // remains heuristic; the separate S/F envelope is never thinned.
+        const order = Array.from({ length: n }, (_, i) => i).sort((i, j) => dist[i] - dist[j] || i - j);
+        const drop = new Set(order.slice(0, Math.max(0, n - this.limit)));
+        this.items = a.filter((_, index) => !drop.has(index));
         this.truncated = true;
     }
     result() {
+        if (this.multi && !this.bounded && this.items.length > this.limit) {
+            this.thin();
+        }
         const envelope = this.envelope.sorted();
         return {
             best: this.best,
@@ -310,6 +325,35 @@ export function seedGrid(model, c, variant, rand) {
         g = Array.from({ length: model.n }, () => Math.floor(rand() * k));
     return c.requireAll ? ensureAll(g, k, rand) : g;
 }
+// Evaluate equal rectangular crop blocks directly. Each feasible factorization
+// gives a compact partition; the Tracker, not symmetry assumptions, checks V.
+export function rectangularPartitionSeeds(model, k) {
+    if (model.rows * model.cols !== model.n) {
+        return [];
+    }
+    const grids = [];
+    for (let rowBlocks = 1; rowBlocks <= k; rowBlocks++) {
+        if (k % rowBlocks !== 0) {
+            continue;
+        }
+        const colBlocks = k / rowBlocks;
+        if (model.rows % rowBlocks !== 0 || model.cols % colBlocks !== 0) {
+            continue;
+        }
+        const blockHeight = model.rows / rowBlocks;
+        const blockWidth = model.cols / colBlocks;
+        grids.push(model.coords.map(([row, col]) =>
+            Math.floor(row / blockHeight) * colBlocks + Math.floor(col / blockWidth)));
+    }
+    return grids;
+}
+
+function considerPartitionSeeds(model, c, archive, shapeId) {
+    for (const grid of rectangularPartitionSeeds(model, c.k)) {
+        archive.consider(new Tracker(model, grid, c.k), shapeId);
+    }
+}
+
 function goals(c, model) {
     const standard = () => ({ type: 'main' });
     if (c.mode === 'pareto')
@@ -332,18 +376,28 @@ function goals(c, model) {
     return [standard(), standard(), standard(), standard()];
 }
 function energy(t, c, g) {
-    const searchVector = () => c.mode === 'fairPareto' ? searchObjectives(t, t.model, c.k) : objectiveVector(t, c);
     let s;
-    if (g.type === 'weight') {
-        const v = searchVector();
-        s = v.reduce((sum, x, i) => sum + x * g.weights[i], 0);
+    if (c.mode === 'pareto' && g.type === 'weight') {
+        s = g.weights[0] * t.s + g.weights[1] * t.f;
     }
-    else if (g.type === 'epsilon') {
-        const v = searchVector();
-        s = v[g.main];
+    else if (c.mode === 'pareto' && g.type === 'epsilon') {
+        s = g.main === 0 ? t.s : t.f;
         for (const [i, lim] of g.limits) {
-            const limit = c.mode === 'fairPareto' ? searchLimit(lim, i, t.model, c.k) : lim;
-            s -= g.penalty * Math.max(0, limit - v[i]);
+            const value = i === 0 ? t.s : t.f;
+            s -= g.penalty * Math.max(0, lim - value);
+        }
+    }
+    else if (g.type === 'weight' || g.type === 'epsilon') {
+        const v = c.mode === 'fairPareto' ? searchObjectives(t, t.model, c.k) : objectiveVector(t, c);
+        if (g.type === 'weight') {
+            s = v.reduce((sum, x, i) => sum + x * g.weights[i], 0);
+        }
+        else {
+            s = v[g.main];
+            for (const [i, lim] of g.limits) {
+                const limit = c.mode === 'fairPareto' ? searchLimit(lim, i, t.model, c.k) : lim;
+                s -= g.penalty * Math.max(0, limit - v[i]);
+            }
         }
     }
     else if (c.mode === 'threshold')
@@ -353,15 +407,11 @@ function energy(t, c, g) {
     else
         s = scalar(t, c);
     if (c.requireAll) {
-        let missing = 0;
-        for (const n of t.count)
-            if (!n)
-                missing++;
-        s -= missing * (t.model.capS + t.model.capF + 1) * 2;
+        s -= t.missing * (t.model.capS + t.model.capF + 1) * 2;
     }
     if (c.maxV != null) {
         // Smooth constraint penalty for exploration; the archive enforces V exactly.
-        const excess = Math.max(0, Math.sqrt(fairnessVariance(t)) - Math.sqrt(c.maxV));
+        const excess = Math.max(0, Math.sqrt(fairnessVariance(t)) - (g.fairRoot ?? Math.sqrt(c.maxV)) - (g.fairSlack ?? 0));
         s -= (g.fairPenalty || 12) * excess;
     }
     // Small smooth bias guides annealing among ties; archive always uses strict lexicographic comparison.
@@ -448,13 +498,39 @@ export function optimizeBlock(t, c, g, indices, archive, shapeId) {
     archive.consider(t, shapeId);
     return changed;
 }
+const blockCache = new WeakMap();
 function blockAt(model, rand, k) {
-    const i = Math.floor(rand() * model.n), [r, c] = model.coords[i];
-    let ids = [[r, c], [r + 1, c], [r, c + 1], [r + 1, c + 1]].map(p => model.map.get(p.join(','))).filter(x => x !== undefined);
-    const max = k >= 6 ? 3 : 4;
-    if (ids.length < 2)
-        ids = [i, ...model.neighbors[i].slice(0, max - 1)];
-    return ids.slice(0, max);
+    let blocks = blockCache.get(model);
+    if (!blocks || blocks.k !== k) {
+        const max = k >= 6 ? 3 : 4;
+        blocks = {
+            k,
+            indices: model.coords.map(([r, c], i) => {
+                const ids = [[r, c], [r + 1, c], [r, c + 1], [r + 1, c + 1]]
+                    .map(p => model.map.get(p.join(','))).filter(x => x !== undefined);
+                return (ids.length < 2 ? [i, ...model.neighbors[i].slice(0, max - 1)] : ids).slice(0, max);
+            })
+        };
+        blockCache.set(model, blocks);
+    }
+    return blocks.indices[Math.floor(rand() * model.n)];
+}
+
+// Specialize the one-cell exhaustive sweep: no recursive closures or
+// temporary arrays, and still consider every candidate for the archive.
+function optimizeCell(t, c, g, index, archive, shapeId) {
+    const old = t.grid[index];
+    let bestColor = old, best = energy(t, c, g);
+    for (let color = 0; color < c.k; color++) {
+        t.set(index, color);
+        const value = energy(t, c, g);
+        if (value > best + EPS) {
+            best = value;
+            bestColor = color;
+        }
+        archive.consider(t, shapeId);
+    }
+    t.set(index, bestColor);
 }
 export function localSearch(model, c, g, initial, rand, archive, shapeId, blocks = 18) {
     const t = new Tracker(model, initial, c.k);
@@ -470,7 +546,7 @@ export function localSearch(model, c, g, initial, rand, archive, shapeId, blocks
         if (pass % 4 === 0) {
             const start = Math.floor(rand() * model.n);
             for (let j = 0; j < model.n; j++)
-                optimizeBlock(t, c, g, [(start + j) % model.n], archive, shapeId);
+                optimizeCell(t, c, g, (start + j) % model.n, archive, shapeId);
         }
     }
     return Array.from(t.grid);
@@ -479,11 +555,11 @@ function deepGoal(c, model, archive, round, rand) {
     if (!archive.multi)
         return { type: 'main' };
     const d = c.mode === 'fairPareto' ? 3 : c.mode === 'pareto' ? 2 : c.targets.length;
-    if (round % 3 !== 0 && archive.items.length >= 2) {
-        const main = round % d, other = (main + 1 + Math.floor(rand() * (d - 1))) % d;
+    if (rand() < 2 / 3 && archive.items.length >= 2) {
+        const main = Math.floor(rand() * d), other = (main + 1 + Math.floor(rand() * (d - 1))) % d;
         const a = [...archive.items].sort((x, y) => x.vec[other] - y.vec[other]);
         let lim;
-        if (round % 3 === 1) {
+        if (rand() < .5) {
             let gaps = [];
             for (let j = 1; j < a.length; j++)
                 if (a[j].vec[other] > a[j - 1].vec[other] + 1)
@@ -500,7 +576,7 @@ function deepGoal(c, model, archive, round, rand) {
         else
             lim = pick(a, rand).vec[other];
         const limits = [[other, lim]];
-        if (c.mode === 'fairPareto' && round % 5 === 2) {
+        if (c.mode === 'fairPareto' && rand() < .2) {
             const third = 3 - main - other;
             const anchor = pick(a, rand);
             limits.push([third, anchor.vec[third]]);
@@ -511,9 +587,9 @@ function deepGoal(c, model, archive, round, rand) {
     return { type: 'weight', weights: w.map(x => x / sum) };
 }
 function seedFromArchive(model, c, archive, shapeId, rand, variant) {
-    const candidates = [...archive.items, ...archive.envelope.points].filter(x => x.shapeId === shapeId);
     const prev = archive.byShape.get(shapeId);
-    if (prev && rand() < .85) {
+    if (prev && rand() < .55) {
+        const candidates = [...archive.items, ...archive.envelope.points].filter(x => x.shapeId === shapeId);
         const p = candidates.length && rand() < .7 ? pick(candidates, rand) : prev;
         const g = Array.from(p.grid);
         if (rand() < .65)
@@ -541,6 +617,11 @@ export async function solve(input, hooks = {}) {
         c.depth || c.reserveDepth ? Math.min(shapes.length, count * 2) : count);
     const quick = selected.slice(0, count);
     const models = new Map();
+    const working = new Map();
+    const activeCycle = new Map();
+    const scheduler = new ShapeSchedule(selected, rand);
+    const gaps = new GapScheduler(rand);
+    const savedByShape = new Map();
     const getModel = shape => {
         if (!models.has(shape.id))
             models.set(shape.id, buildModel(shape.coords, c.rule));
@@ -557,16 +638,41 @@ export async function solve(input, hooks = {}) {
     if (resume) {
         // Re-evaluate saved grids; never trust previously supplied scores.
         // Keep even infeasible grids as starting points for feasibility repair.
+        const shapeById = new Map(selected.map(shape => [shape.id, shape]));
+        const seen = new Set();
         for (const saved of resume.seeds || []) {
-            const shape = selected.find(candidate => candidate.id === saved.shapeId);
-            if (!shape || saved.grid.length !== shape.coords.length ||
-                !saved.grid.every(value => Number.isInteger(value) && value >= 0 && value < c.k))
+            if (!saved || !Array.isArray(saved.grid)) {
                 continue;
-            const model = getModel(shape);
-            archive.consider(new Tracker(model, saved.grid, c.k), shape.id);
+            }
+            const shape = shapeById.get(saved.shapeId);
+            if (!shape || saved.grid.length !== shape.n ||
+                !saved.grid.every(value => Number.isInteger(value) && value >= 0 && value < c.k)) {
+                continue;
+            }
+            const key = `${shape.id}:${saved.grid.join(',')}`;
+            if (seen.has(key)) {
+                continue;
+            }
+            seen.add(key);
+            const tracker = new Tracker(getModel(shape), saved.grid, c.k);
+            archive.consider(tracker, shape.id);
+            const point = tracker.snapshot();
+            point.shapeId = shape.id;
+            point.fairness = fairnessVariance(tracker);
+            if (!savedByShape.has(shape.id)) {
+                savedByShape.set(shape.id, []);
+            }
+            savedByShape.get(shape.id).push(point);
         }
         if (!models.size && selected.length)
             getModel(selected[0]);
+        // Recheck partition seeds against the actual deep-search constraints,
+        // even if the approximate quick archive did not retain their layouts.
+        for (const shape of selected) {
+            if (shape.rows * shape.cols === shape.n) {
+                considerPartitionSeeds(getModel(shape), c, archive, shape.id);
+            }
+        }
         publish('deep', true, { doneShapes: models.size, deepElapsed: 0, deepBudget: c.depth });
     }
     for (let i = 0; !resume && i < quick.length; i++) {
@@ -575,7 +681,8 @@ export async function solve(input, hooks = {}) {
         const shape = quick[i], model = buildModel(shape.coords, c.rule);
         models.set(shape.id, model);
         const gs = goals(c, model);
-        // Always evaluate structured seeds, including the exact all-same bound when allowed.
+        // Always evaluate structured seeds, including compact equal partitions.
+        considerPartitionSeeds(model, c, archive, shape.id);
         for (let v = 0; v < 14; v++)
             archive.consider(new Tracker(model, seedGrid(model, c, v, rand), c.k), shape.id);
         for (let j = 0; j < gs.length; j++) {
@@ -597,45 +704,86 @@ export async function solve(input, hooks = {}) {
     }
     const deepStart = performance.now(), deadline = deepStart + c.depth * 1000;
     while (!stopped() && performance.now() < deadline) {
-        // Open more candidate shapes gradually; then cycle across all explored shapes.
-        let shape;
-        if (round % 3 === 0 && models.size < selected.length)
-            shape = selected.find(s => !models.has(s.id));
-        else {
-            const a = selected.filter(s => models.has(s.id));
-            shape = a[round % a.length];
-        }
+        // Visit every shape independently of objective scheduling. All
+        // candidates receive a turn even when a structured seed is excellent.
+        const shape = scheduler.next();
         let model = models.get(shape.id);
         if (!model) {
             model = buildModel(shape.coords, c.rule);
             models.set(shape.id, model);
+            considerPartitionSeeds(model, c, archive, shape.id);
             for (let v = 0; v < 14; v++)
                 archive.consider(new Tracker(model, seedGrid(model, c, v, rand), c.k), shape.id);
         }
-        const g = deepGoal(c, model, archive, round, rand);
-        if (c.maxV != null)
-            g.fairPenalty = [8, 16, 32, 64][round % 4];
-        let initial = seedFromArchive(model, c, archive, shape.id, rand, round % 15);
-        // When no feasible incumbent exists, try a previously explored grid
-        // near the requested fairness cap rather than starting from scratch.
-        if (resume && !archive.byShape.has(shape.id)) {
-            const saved = (resume.seeds || []).filter(point => point.shapeId === shape.id)
-                .sort((a, b) => {
-                    const violation = point => Math.max(0, Math.sqrt(point.fairness) - Math.sqrt(c.maxV ?? Infinity))
-                        + (c.mode === 'threshold' ? Math.max(0, c.minF - point.f) : 0)
-                        + (c.mode === 'thresholdF' ? Math.max(0, c.minS - point.s) : 0);
-                    return violation(a) - violation(b) || -compare(a, b, c);
-                });
-            if (saved.length && round % 3 !== 0)
-                initial = Array.from(saved[round % Math.min(8, saved.length)].grid);
+        const constrained = c.maxV != null;
+        const gapMode = c.mode === 'pareto';
+        let state = activeCycle.get(shape.id);
+        let fresh = false;
+        if (!state) {
+            const goal = gapMode ? gaps.choose(archive.envelope.points, shape.id)
+                : deepGoal(c, model, archive, round, rand);
+            const bucket = gapMode ? goalBucket(goal, model) : 'main';
+            let slots = working.get(shape.id);
+            if (!slots) {
+                slots = new Map();
+                working.set(shape.id, slots);
+            }
+            state = slots.get(bucket);
+            if (!state) {
+                state = new RelaxationState();
+                slots.set(bucket, state);
+            }
+            state.goal = goal;
+            activeCycle.set(shape.id, state);
+            fresh = true;
         }
-        // Different optimization method: exact neighborhood enumeration + perturbation + coordinate descent.
-        // A small annealing kick alternates with local search to leave local minima.
-        const seed = round % 4 === 0 ? anneal(model, c, g, initial, Math.max(400, model.n * 12), rand, archive, shape.id, 1.7) : initial;
-        localSearch(model, c, g, seed, rand, archive, shape.id, model.n > 120 ? 5 : 8);
+        const settings = constrained ? state.settings(model, c) : null;
+        const goal = state.goal;
+        const g = settings ? { ...goal, ...settings, fairRoot: Math.sqrt(c.maxV) } : goal;
+        // Resume unfinished repair trajectories within a cycle. At a new
+        // cycle, diversify via independent seeds or target-relevant points.
+        let initial = state.grid;
+        if (fresh && (!initial || rand() < .32)) {
+            const previous = archive.byShape.get(shape.id);
+            const candidates = archive.envelope.points.filter(point => point.shapeId === shape.id);
+            if (previous) {
+                candidates.push(previous);
+            }
+            candidates.push(...(savedByShape.get(shape.id) || []));
+            const point = rand() < .70 ? chooseStartingPoint(candidates, goal, model, rand) : null;
+            if (point) {
+                initial = Array.from(point.grid);
+                if (rand() < .45) {
+                    for (let j = 0; j < Math.max(1, Math.floor(model.n * .035)); j++) {
+                        initial[Math.floor(rand() * model.n)] = Math.floor(rand() * c.k);
+                    }
+                }
+                ensureAll(initial, c.k, rand);
+            }
+            else {
+                // Sample a fresh periodic, random or partition-like seed.
+                initial = seedGrid(model, c, Math.floor(rand() * 15), rand);
+            }
+        }
+        const previousVersion = archive.version;
+        // Each independent target starts with an annealing kick. Continue
+        // the same trajectory through the relaxation and repair stages.
+        const seed = anneal(model, c, g, initial, Math.max(400, model.n * 12), rand, archive, shape.id, settings?.temperature ?? 1.7);
+        const result = localSearch(model, c, g, seed, rand, archive, shape.id, model.n > 120 ? 5 : 8);
+        if (constrained) {
+            state.advance(result, archive.version > previousVersion);
+            if (state.stage === 0) {
+                activeCycle.delete(shape.id);
+            }
+        }
+        else {
+            state.grid = Array.from(result);
+            state.goal = null;
+            activeCycle.delete(shape.id);
+        }
         round++;
         tries++;
-        publish('deep', false, { doneShapes: models.size, activeShape: shape.id, deepElapsed: (performance.now() - deepStart) / 1000, deepBudget: c.depth });
+        publish('deep', false, { doneShapes: models.size, activeShape: shape.id, relaxation: settings?.name ?? null, deepElapsed: (performance.now() - deepStart) / 1000, deepBudget: c.depth });
         await yieldLoop();
     }
     publish('done', true, { doneShapes: models.size, deepElapsed: (performance.now() - deepStart) / 1000, deepBudget: c.depth });
