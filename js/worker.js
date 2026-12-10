@@ -9,6 +9,6 @@ self.onmessage = async ({ data }) => {
         });
     }
     catch (error) {
-        self.postMessage({ type: 'error', message: error?.stack || String(error) });
+        self.postMessage({ type: 'error', code: error?.code || null, message: error?.stack || String(error) });
     }
 };

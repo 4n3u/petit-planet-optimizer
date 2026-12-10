@@ -13,6 +13,7 @@
     font-family: system-ui, -apple-system, "Noto Sans TC", "Microsoft JhengHei", sans-serif;
     font-size: 15px;
 }
+html.i18n-pending body { visibility: hidden; }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); line-height: 1.5; }
 button, input, select { font: inherit; }

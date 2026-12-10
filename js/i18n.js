@@ -10,6 +10,7 @@ export const TRANSLATIONS = {
     ko: {
         htmlLang: 'ko',
         pageTitle: '쁘띠플래닛 · 밭 최적화 도구',
+        metaDescription: '쁘띠플래닛(Petit Planet) 농지 배치 최적화 도구입니다. 기이(Strange)·풍성(Plump) 작물 판정, 균등도, Pareto 프론트를 브라우저에서 계산합니다.',
         appTitle: '쁘띠플래닛 · 밭 최적화 도구',
         langLabel: '언어 선택',
         repoLabel: 'GitHub 저장소',
@@ -211,6 +212,7 @@ export const TRANSLATIONS = {
     en: {
         htmlLang: 'en',
         pageTitle: 'Petit Planet · Farm Optimizer',
+        metaDescription: 'Browser-based farm layout optimizer for Petit Planet. Optimize Strange & Plump crop triggers, uniformity, and Pareto frontiers with no backend required.',
         appTitle: 'Petit Planet · Farm Optimizer',
         langLabel: 'Language',
         repoLabel: 'GitHub repository',
@@ -412,6 +414,7 @@ export const TRANSLATIONS = {
     'zh-Hant': {
         htmlLang: 'zh-Hant',
         pageTitle: '星布谷地 · 農田優化器',
+        metaDescription: '純靜態《星布谷地》農田佈局試算網站。在瀏覽器中優化奇異與豐碩判定、均勻度與 Pareto 外緣。',
         appTitle: '星布谷地 · 農田優化器',
         langLabel: '介面語言',
         repoLabel: 'GitHub repository',
@@ -612,25 +615,46 @@ export const TRANSLATIONS = {
     }
 };
 
-export function detectLanguage() {
-    try {
-        const saved = localStorage.getItem(STORAGE_KEY);
-        if (saved && TRANSLATIONS[saved]) {
-            return saved;
-        }
+export function normalizeLanguage(raw) {
+    if (!raw || typeof raw !== 'string') {
+        return null;
     }
-    catch {
-        // Ignore storage errors in restricted environments.
-    }
-    const nav = (typeof navigator !== 'undefined' ? navigator.language : '') || '';
-    const lower = nav.toLowerCase();
+    const lower = raw.trim().toLowerCase();
     if (lower.startsWith('ko')) {
         return 'ko';
     }
     if (lower.startsWith('zh')) {
         return 'zh-Hant';
     }
-    return 'en';
+    if (lower.startsWith('en')) {
+        return 'en';
+    }
+    return TRANSLATIONS[raw] ? raw : null;
+}
+
+export function detectLanguage() {
+    if (typeof window !== 'undefined' && window.location?.search) {
+        try {
+            const fromQuery = normalizeLanguage(new URLSearchParams(window.location.search).get('lang'));
+            if (fromQuery) {
+                return fromQuery;
+            }
+        }
+        catch {
+            // Ignore malformed URLs.
+        }
+    }
+    try {
+        const saved = normalizeLanguage(localStorage.getItem(STORAGE_KEY));
+        if (saved) {
+            return saved;
+        }
+    }
+    catch {
+        // Ignore storage errors in restricted environments.
+    }
+    const nav = typeof navigator !== 'undefined' ? navigator.language : '';
+    return normalizeLanguage(nav) || 'en';
 }
 
 let currentLanguage = detectLanguage();
@@ -639,16 +663,27 @@ export function getLanguage() {
     return currentLanguage;
 }
 
-export function setLanguage(lang) {
-    if (!TRANSLATIONS[lang]) {
+export function setLanguage(lang, { updateUrl = false } = {}) {
+    const normalized = normalizeLanguage(lang);
+    if (!normalized) {
         return currentLanguage;
     }
-    currentLanguage = lang;
+    currentLanguage = normalized;
     try {
-        localStorage.setItem(STORAGE_KEY, lang);
+        localStorage.setItem(STORAGE_KEY, normalized);
     }
     catch {
         // Ignore storage errors.
+    }
+    if (updateUrl && typeof window !== 'undefined' && window.history?.replaceState) {
+        try {
+            const url = new URL(window.location.href);
+            url.searchParams.set('lang', normalized);
+            window.history.replaceState(null, '', url);
+        }
+        catch {
+            // Ignore history errors.
+        }
     }
     return currentLanguage;
 }
@@ -688,6 +723,13 @@ export function applyStaticTranslations(root = document) {
     const dict = TRANSLATIONS[currentLanguage] || TRANSLATIONS.en;
     root.documentElement.lang = dict.htmlLang;
     root.title = dict.pageTitle;
+    const metaDesc = root.querySelector('meta[name="description"]');
+    if (metaDesc)
+        metaDesc.content = dict.metaDescription;
+    for (const m of root.querySelectorAll('meta[property="og:title"], meta[name="twitter:title"]'))
+        m.content = dict.pageTitle;
+    for (const m of root.querySelectorAll('meta[property="og:description"], meta[name="twitter:description"]'))
+        m.content = dict.metaDescription;
     for (const el of root.querySelectorAll('[data-i18n]')) {
         el.textContent = t(el.dataset.i18n);
     }
@@ -697,4 +739,5 @@ export function applyStaticTranslations(root = document) {
     for (const el of root.querySelectorAll('[data-i18n-aria]')) {
         el.setAttribute('aria-label', t(el.dataset.i18nAria));
     }
+    root.documentElement.classList.remove('i18n-pending');
 }

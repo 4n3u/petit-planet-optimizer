@@ -647,7 +647,7 @@ function launch(configForWorker, kind, resume = null) {
         if (message.type === 'error') {
             console.error(message.message);
             setStatus('statusError', 'error');
-            toast(message.message.split('\n')[0]);
+            toast(message.code ? formatError(message) : message.message.split('\n')[0]);
             stopRun(false);
             return;
         }
@@ -1031,7 +1031,7 @@ const langSelect = $('lang');
 langSelect.innerHTML = LANGUAGES.map(({ code, label }) => `<option value="${code}">${label}</option>`).join('');
 langSelect.value = getLanguage();
 langSelect.addEventListener('change', () => {
-    setLanguage(langSelect.value);
+    setLanguage(langSelect.value, { updateUrl: true });
     refreshLanguage();
 });
 const repoUrl = inferRepositoryUrl(window.location);
