@@ -45,7 +45,9 @@ h1 { font-size: 24px; margin: 1px 0; letter-spacing: .4px; }
 .controls, .results, .statistics { min-width: 0; display: flex; flex-direction: column; gap: 14px; }
 .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 13px; padding: 16px; min-width: 0; box-shadow: 0 2px 9px #455b2a0c; }
 .panel h2 { font-size: 17px; margin: 0 0 7px; font-weight: 750; }
-.panel h2 > span { font-size: 12px; background: #e4edd9; color: #49724a; border-radius: 5px; padding: 3px 6px; margin-right: 5px; }
+.panel h2 > span:first-child { font-size: 12px; background: #e4edd9; color: #49724a; border-radius: 5px; padding: 3px 6px; margin-right: 5px; }
+.panel h2 > span.heading-text { font-size: inherit; background: none; color: inherit; border-radius: 0; padding: 0; margin-right: 0; }
+.lang-select { width: auto; padding: 6px 10px; font-size: 13px; background: #f0f5e8; border-color: var(--border); }
 .label { display: flex; justify-content: space-between; gap: 8px; font-size: 14px; font-weight: 600; color: #40583b; margin: 11px 0 5px; }
 .label output { color: var(--accent); white-space: nowrap; }
 .label-line { display: flex; align-items: center; gap: 7px; }

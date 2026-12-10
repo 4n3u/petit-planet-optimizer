@@ -318,4 +318,12 @@ for (const mode of ['threshold', 'thresholdF']) {
 }
 const impossible = normalizeConfig({...fixed, mode: 'thresholdF', minS: 2000, maxV: 0});
 assert.equal(previewObjectives(tinyLayouts, impossible).best, null);
-console.log('V3.3 forced crop usage, both constrained modes, shared hard V cap, objective-independent preview and repo URL tests passed.');
+
+// Support up to 17 crop types while enforcing the tile >= k constraint.
+assert.equal(normalizeConfig({ k: 17, tiles: 50 }).k, 17);
+assert.equal(normalizeConfig({ k: 99, tiles: 50 }).k, 17);
+assert.throws(() => normalizeConfig({ k: 17, tiles: 16 }), /農田格數/);
+const seventeenRes = await solve({ landMode: 'rect', rows: 6, cols: 6, k: 17, mode: 'pareto', depth: 1, seed: 12345 });
+checkResult(seventeenRes);
+assert(seventeenRes.best && seventeenRes.best.count.length === 17 && seventeenRes.best.count.every(n => n > 0));
+console.log('V3.3 forced crop usage, both constrained modes, shared hard V cap, objective-independent preview, 17-crop support and repo URL tests passed.');

@@ -10,18 +10,18 @@ export function normalizeConfig(c) {
     const clamp = (x, a, b, def) => Number.isFinite(+x) ? Math.max(a, Math.min(b, +x)) : def;
     const int = (x, a, b, d) => Math.round(clamp(x, a, b, d));
     const mode = ['S', 'F', 'sum', 'weighted', 'pareto', 'fairPareto', 'cropPareto', 'threshold', 'thresholdF'].includes(c.mode) ? c.mode : 'pareto';
-    const k = int(c.k, 2, 8, 3);
+    const k = int(c.k, 2, 17, 3);
     const rows = int(c.rows, 1, 30, 7);
     const cols = int(c.cols, 1, 30, 7);
     const tiles = int(c.tiles, 1, 240, 50);
     const landMode = c.landMode === 'rect' ? 'rect' : 'auto';
     if (landMode === 'rect' && rows * cols > 240)
-        throw Error('矩形農田上限為 240 格。');
+        throw Object.assign(Error('矩形農田上限為 240 格。'), { code: 'rect_max_240' });
     if ((landMode === 'rect' ? rows * cols : tiles) < k)
-        throw Error('農田格數小於作物種類數，無法要求每種作物都出現。');
+        throw Object.assign(Error('農田格數小於作物種類數，無法要求每種作物都出現。'), { code: 'tiles_lt_k' });
     let targets = [...new Set((c.targets || [0, 1]).filter(x => Number.isInteger(x) && x >= 0 && x < k))];
     if (mode === 'cropPareto' && targets.length < 2)
-        throw Error('指定作物 Pareto 至少選擇兩種作物。');
+        throw Object.assign(Error('指定作物 Pareto 至少選擇兩種作物。'), { code: 'targets_min_2' });
     return {
         landMode, rows, cols, tiles, k, mode, targets,
         rule: 'neighbor3x3',
@@ -502,7 +502,7 @@ const blockCache = new WeakMap();
 function blockAt(model, rand, k) {
     let blocks = blockCache.get(model);
     if (!blocks || blocks.k !== k) {
-        const max = k >= 6 ? 3 : 4;
+        const max = k >= 10 ? 2 : k >= 6 ? 3 : 4;
         blocks = {
             k,
             indices: model.coords.map(([r, c], i) => {
@@ -604,7 +604,7 @@ export async function solve(input, hooks = {}) {
     const c = normalizeConfig(input), rand = rng(c.seed), archive = new Archive(c), start = performance.now();
     let tries = 0, round = 0, last = 0;
     const send = (msg) => hooks.update?.(msg), stopped = () => hooks.stopped?.() === true;
-    send({ type: 'status', phase: 'shapes', message: hooks.resume ? '載入快速探索結果…' : '採樣與 D4 去重農田形狀…' });
+    send({ type: 'status', phase: 'shapes', code: hooks.resume ? 'workerStatusResume' : 'workerStatusShapes', message: hooks.resume ? '載入快速探索結果…' : '採樣與 D4 去重農田形狀…' });
     const resume = hooks.resume;
     const shapes = resume ? resume.shapes : generateShapes(c, rand);
     if (!resume) {

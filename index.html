@@ -10,16 +10,17 @@
 <header class="header">
     <div class="header-inner">
         <div class="brand">
-            <h1>星布谷地 · 農田優化器</h1>
-            <a id="repoLink" class="repo-link" target="_blank" rel="noopener noreferrer" aria-label="GitHub repository" title="GitHub repository">
+            <h1 data-i18n="appTitle">星布谷地 · 農田優化器</h1>
+            <a id="repoLink" class="repo-link" target="_blank" rel="noopener noreferrer" aria-label="GitHub repository" data-i18n-aria="repoLabel" title="GitHub repository">
                 <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden="true"><path d="M12 .75a11.25 11.25 0 0 0-3.56 21.92c.56.1.77-.24.77-.54v-2.1c-3.13.68-3.79-1.33-3.79-1.33-.51-1.3-1.25-1.65-1.25-1.65-1.02-.7.08-.69.08-.69 1.13.08 1.72 1.16 1.72 1.16 1 1.72 2.63 1.22 3.27.93.1-.73.39-1.22.71-1.5-2.5-.29-5.13-1.25-5.13-5.56 0-1.23.44-2.24 1.16-3.03-.12-.28-.5-1.43.11-2.99 0 0 .95-.3 3.1 1.16a10.8 10.8 0 0 1 5.65 0c2.15-1.46 3.09-1.16 3.09-1.16.62 1.56.23 2.71.12 2.99.72.79 1.15 1.8 1.15 3.03 0 4.32-2.63 5.27-5.14 5.55.4.35.76 1.03.76 2.08v3.11c0 .3.2.65.77.54A11.25 11.25 0 0 0 12 .75Z"/></svg>
             </a>
         </div>
         <div class="actions">
-            <div id="status" role="status" class="status"><i></i><span>就緒</span></div>
-            <button id="stop" class="secondary" disabled>停止</button>
-            <button id="run" class="secondary run-button">① 快速探索</button>
-            <button id="deepRun" class="primary" disabled>② 深度優化</button>
+            <select id="lang" class="lang-select" aria-label="Language" data-i18n-aria="langLabel"></select>
+            <div id="status" role="status" class="status"><i></i><span data-i18n="statusReady">就緒</span></div>
+            <button id="stop" class="secondary" disabled data-i18n="btnStop">停止</button>
+            <button id="run" class="secondary run-button" data-i18n="btnQuickRun">① 快速探索</button>
+            <button id="deepRun" class="primary" disabled data-i18n="btnDeepRun">② 深度優化</button>
         </div>
     </div>
     <div class="progress-track"><div id="progress"></div></div>
@@ -27,75 +28,75 @@
 <main class="workspace">
     <aside class="controls">
         <section class="panel">
-            <h2><span>01</span> 農田與作物</h2>
-            <label class="label" for="landMode">土地形狀</label>
-            <select id="landMode"><option value="auto">自由形狀（總格數）</option><option value="rect">固定矩形</option></select>
+            <h2><span>01</span> <span class="heading-text" data-i18n="sec01Title">農田與作物</span></h2>
+            <label class="label" for="landMode" data-i18n="landModeLabel">土地形狀</label>
+            <select id="landMode"><option value="auto" data-i18n="landAuto">自由形狀（總格數）</option><option value="rect" data-i18n="landRect">固定矩形</option></select>
             <div id="autoFields">
-                <label class="label" for="tiles">農田總格數</label>
+                <label class="label" for="tiles" data-i18n="tilesLabel">農田總格數</label>
                 <input id="tiles" type="number" min="1" max="240" value="50">
                 <div class="presets" id="presets"><button data-tiles="45">45</button><button data-tiles="50">50</button><button data-tiles="55">55</button><button data-tiles="60">60</button><button data-tiles="75">75</button><button data-tiles="100">100</button></div>
             </div>
             <div id="rectFields" hidden class="two">
-                <div><label class="label" for="rows">列數 M</label><input id="rows" type="number" min="1" max="30" value="7"></div>
-                <div><label class="label" for="cols">行數 N</label><input id="cols" type="number" min="1" max="30" value="7"></div>
+                <div><label class="label" for="rows" data-i18n="rowsLabel">列數 M</label><input id="rows" type="number" min="1" max="30" value="7"></div>
+                <div><label class="label" for="cols" data-i18n="colsLabel">行數 N</label><input id="cols" type="number" min="1" max="30" value="7"></div>
             </div>
-            <label class="label" for="k">可用作物種類 <output id="kValue">3 種</output></label>
-            <input id="k" type="range" min="2" max="8" value="3"><div id="legend" class="legend"></div>
+            <label class="label" for="k"><span class="heading-text" data-i18n="cropsLabel">可用作物種類</span> <output id="kValue">3 種</output></label>
+            <input id="k" type="range" min="2" max="17" value="3"><div id="legend" class="legend"></div>
         </section>
         <section class="panel">
-            <h2><span>02</span> 優化目標</h2>
-            <div class="objective-options" role="radiogroup" aria-label="優化目標">
-                <div class="objective-option"><label><input type="radio" name="mode" value="pareto" checked> 奇異 × 豐碩 Pareto</label><button class="help" type="button" aria-label="Pareto 模式說明" data-tip="同時最大化奇異與豐碩，在符合不均度限制的解中找非支配外緣，並推薦轉折點。">?</button></div>
-                <div class="objective-option"><label><input type="radio" name="mode" value="threshold"> 最大化奇異</label><button class="help" type="button" aria-label="最大化奇異說明" data-tip="滿足最低豐碩判定與不均度限制後，最大化奇異判定。">?</button></div>
-                <div class="objective-option"><label><input type="radio" name="mode" value="thresholdF"> 最大化豐碩</label><button class="help" type="button" aria-label="最大化豐碩說明" data-tip="滿足最低奇異判定與不均度限制後，最大化豐碩判定。">?</button></div>
+            <h2><span>02</span> <span class="heading-text" data-i18n="sec02Title">優化目標</span></h2>
+            <div class="objective-options" role="radiogroup" aria-label="優化目標" data-i18n-aria="modeGroupAria">
+                <div class="objective-option"><label><input type="radio" name="mode" value="pareto" checked> <span data-i18n="modePareto">奇異 × 豐碩 Pareto</span></label><button class="help" type="button" aria-label="Pareto 模式說明" data-i18n-aria="modePareto" data-tip="同時最大化奇異與豐碩，在符合不均度限制的解中找非支配外緣，並推薦轉折點。" data-i18n-tip="modeParetoTip">?</button></div>
+                <div class="objective-option"><label><input type="radio" name="mode" value="threshold"> <span data-i18n="modeThresholdS">最大化奇異</span></label><button class="help" type="button" aria-label="最大化奇異說明" data-i18n-aria="modeThresholdS" data-tip="滿足最低豐碩判定與不均度限制後，最大化奇異判定。" data-i18n-tip="modeThresholdSTip">?</button></div>
+                <div class="objective-option"><label><input type="radio" name="mode" value="thresholdF"> <span data-i18n="modeThresholdF">最大化豐碩</span></label><button class="help" type="button" aria-label="最大化豐碩說明" data-i18n-aria="modeThresholdF" data-tip="滿足最低奇異判定與不均度限制後，最大化豐碩判定。" data-i18n-tip="modeThresholdFTip">?</button></div>
             </div>
             <div id="thresholdFields" class="constraint-box" hidden>
-                <div class="compact-input"><label id="minimumLabel" for="minimum">最低豐碩判定</label><input id="minimum" type="number" min="0" max="400" step="1" value="0"></div>
-                <input id="minimumSlider" type="range" min="0" max="400" step="1" value="0" aria-label="最低判定">
+                <div class="compact-input"><label id="minimumLabel" for="minimum" data-i18n="minLabelPlump">最低豐碩判定</label><input id="minimum" type="number" min="0" max="400" step="1" value="0"></div>
+                <input id="minimumSlider" type="range" min="0" max="400" step="1" value="0" aria-label="最低判定" data-i18n-aria="minInputAria">
                 <div id="minimumAverage" class="hint">平均每格至少 0 次</div>
             </div>
             <div id="fairnessInfo" class="fairness-info">
-                <div class="fair-heading"><label for="vLimit">不均度限制</label><label class="inline-check"><input id="allV" type="checkbox" checked> 無限制</label></div>
-                <div class="v-input-row"><input id="vLimit" type="number" min="0" step="any" value="20" disabled aria-label="不均度上限"><button id="useKneeV" class="secondary" disabled>轉折點 V</button></div>
-                <input id="vSlider" type="range" min="0" max="1" value="0" step="0.001" disabled aria-label="不均度上限滑桿">
-                <div class="range-labels"><span>更均衡</span><span>較寬鬆</span></div>
-                <div id="vSummary" class="hint" aria-live="polite">先快速探索，再調整限制。</div>
+                <div class="fair-heading"><label for="vLimit" data-i18n="imbalanceCapLabel">不均度限制</label><label class="inline-check"><input id="allV" type="checkbox" checked> <span data-i18n="unlimitedLabel">無限制</span></label></div>
+                <div class="v-input-row"><input id="vLimit" type="number" min="0" step="any" value="20" disabled aria-label="不均度上限" data-i18n-aria="vLimitAria"><button id="useKneeV" class="secondary" disabled data-i18n="useKneeV">轉折點 V</button></div>
+                <input id="vSlider" type="range" min="0" max="1" value="0" step="0.001" disabled aria-label="不均度上限滑桿" data-i18n-aria="vSliderAria">
+                <div class="range-labels"><span data-i18n="rangeEven">更均衡</span><span data-i18n="rangeRelaxed">較寬鬆</span></div>
+                <div id="vSummary" class="hint" aria-live="polite" data-i18n="vSummaryInitial">先快速探索，再調整限制。</div>
             </div>
         </section>
         <section class="panel">
-            <div class="label-line section-title"><h2><span>03</span> 搜尋深度</h2><button class="help" type="button" aria-label="搜尋演算法說明" data-tip="快速探索使用多起點模擬退火；深化以區塊窮舉、座標下降、擾動與 ε-constraint 改善。保留首輪配置，並探索最多兩倍首輪候選形狀。結果是啟發式近似，不保證全域最優。">?</button></div>
-            <div id="shapeSearchFields" class="two"><div><label class="label" for="samples">形狀採樣數</label><select id="samples"><option>60</option><option selected>150</option><option>350</option><option>600</option></select></div><div><label class="label" for="candidates">首輪實算形狀</label><select id="candidates"><option>3</option><option selected>5</option><option>8</option><option>12</option><option>20</option></select></div></div>
-            <label class="label" for="depth">深度搜尋時間</label><select id="depth"><option value="5">快速深化 · 5 秒</option><option value="15" selected>標準深化 · 15 秒</option><option value="45">深度搜尋 · 45 秒</option><option value="120">長時間搜尋 · 120 秒</option><option value="3600">持續搜尋 · 最多 1 小時</option></select>
-            <div class="seed-row"><div><label class="label" for="seed">亂數種子</label><input id="seed" type="number" min="0" max="4294967295" value="12345"></div><button id="randomSeed" class="secondary">隨機</button></div>
+            <div class="label-line section-title"><h2><span>03</span> <span class="heading-text" data-i18n="sec03Title">搜尋深度</span></h2><button class="help" type="button" aria-label="搜尋演算法說明" data-i18n-aria="algoHelpAria" data-tip="快速探索使用多起點模擬退火；深化以區塊窮舉、座標下降、擾動與 ε-constraint 改善。保留首輪配置，並探索最多兩倍首輪候選形狀。結果是啟發式近似，不保證全域最優。" data-i18n-tip="algoHelpTip">?</button></div>
+            <div id="shapeSearchFields" class="two"><div><label class="label" for="samples" data-i18n="samplesLabel">形狀採樣數</label><select id="samples"><option>60</option><option selected>150</option><option>350</option><option>600</option></select></div><div><label class="label" for="candidates" data-i18n="candidatesLabel">首輪實算形狀</label><select id="candidates"><option>3</option><option selected>5</option><option>8</option><option>12</option><option>20</option></select></div></div>
+            <label class="label" for="depth" data-i18n="depthLabel">深度搜尋時間</label><select id="depth"><option value="5" data-i18n="depth5">快速深化 · 5 秒</option><option value="15" selected data-i18n="depth15">標準深化 · 15 秒</option><option value="45" data-i18n="depth45">深度搜尋 · 45 秒</option><option value="120" data-i18n="depth120">長時間搜尋 · 120 秒</option><option value="3600" data-i18n="depth3600">持續搜尋 · 最多 1 小時</option></select>
+            <div class="seed-row"><div><label class="label" for="seed" data-i18n="seedLabel">亂數種子</label><input id="seed" type="number" min="0" max="4294967295" value="12345"></div><button id="randomSeed" class="secondary" data-i18n="randomSeedBtn">隨機</button></div>
         </section>
     </aside>
     <section class="results">
         <div class="metrics">
-            <div class="metric panel"><div class="metric-title">奇異 S <button class="help" id="capSHelp" type="button" aria-label="奇異判定規則" data-tip="每棵作物檢查自身九宮格內的完整直線，三種作物互異即計一次。">?</button></div><div class="metric-pair s-color"><div><small>總計</small><strong id="metricS">—</strong></div><div><small>平均 / 格</small><strong id="avgS">—</strong></div></div></div>
-            <div class="metric panel"><div class="metric-title">豐碩 F <button class="help" id="capFHelp" type="button" aria-label="豐碩判定規則" data-tip="每棵作物檢查周遭八格，每棵同種作物計一次。">?</button></div><div class="metric-pair f-color"><div><small>總計</small><strong id="metricF">—</strong></div><div><small>平均 / 格</small><strong id="avgF">—</strong></div></div></div>
-            <div class="metric panel"><div class="metric-title">合計 S + F</div><div class="metric-pair"><div><small>總計</small><strong id="metricSum">—</strong></div><div><small>平均 / 格</small><strong id="avgSum">—</strong></div></div></div>
-            <div class="metric panel" id="objectiveCard"><div class="metric-title" id="objectiveTitle">均勻度 <button id="uniformityHelp" class="help" type="button" aria-label="均勻度說明" data-tip="V = Var(Sᵢ) + Var(Fᵢ)。各作物的兩種判定總數分開計算母體變異數，不互相抵銷。V 越低越均勻。">?</button></div><strong id="metricObjective">—</strong><span id="metricObjectiveLabel">—</span></div>
+            <div class="metric panel"><div class="metric-title"><span data-i18n="metricS">奇異 S</span> <button class="help" id="capSHelp" type="button" aria-label="奇異判定規則" data-i18n-aria="capSHelpAria" data-tip="每棵作物檢查自身九宮格內的完整直線，三種作物互異即計一次。">?</button></div><div class="metric-pair s-color"><div><small data-i18n="metricTotal">總計</small><strong id="metricS">—</strong></div><div><small data-i18n="metricAvgTile">平均 / 格</small><strong id="avgS">—</strong></div></div></div>
+            <div class="metric panel"><div class="metric-title"><span data-i18n="metricF">豐碩 F</span> <button class="help" id="capFHelp" type="button" aria-label="豐碩判定規則" data-i18n-aria="capFHelpAria" data-tip="每棵作物檢查周遭八格，每棵同種作物計一次。">?</button></div><div class="metric-pair f-color"><div><small data-i18n="metricTotal">總計</small><strong id="metricF">—</strong></div><div><small data-i18n="metricAvgTile">平均 / 格</small><strong id="avgF">—</strong></div></div></div>
+            <div class="metric panel"><div class="metric-title" data-i18n="metricSum">合計 S + F</div><div class="metric-pair"><div><small data-i18n="metricTotal">總計</small><strong id="metricSum">—</strong></div><div><small data-i18n="metricAvgTile">平均 / 格</small><strong id="avgSum">—</strong></div></div></div>
+            <div class="metric panel" id="objectiveCard"><div class="metric-title" id="objectiveTitle"><span data-i18n="metricUniformity">均勻度</span> <button id="uniformityHelp" class="help" type="button" aria-label="均勻度說明" data-i18n-aria="uniformityHelpAria" data-tip="V = Var(Sᵢ) + Var(Fᵢ)。各作物的兩種判定總數分開計算母體變異數，不互相抵銷。V 越低越均勻。">?</button></div><strong id="metricObjective">—</strong><span id="metricObjectiveLabel">—</span></div>
         </div>
         <section class="panel board-panel">
-            <div class="section-head"><div><h2>農田配置</h2><p id="boardTitle" class="hint">尚未開始搜尋</p></div><div class="mini-actions"><button id="follow" class="secondary active">跟隨推薦解</button><button id="copy" class="secondary">複製矩陣</button></div></div>
-            <div class="board-legend"><span><i class="dot s-dot"></i>奇異</span><span><i class="dot f-dot"></i>豐碩</span><button class="help" type="button" aria-label="農田操作說明" data-tip="左下數字為奇異，右下為豐碩。點擊格子輪換作物，懸停查看三異種直線及同種鄰居。每種作物至少保留一格。手動配置可能不符合所設分數與不均度限制。">?</button></div>
-            <div id="boardWrap" class="board-wrap"><svg id="board" xmlns="http://www.w3.org/2000/svg" role="group" aria-label="農田配置"></svg><div id="boardEmpty" class="empty">按「快速探索」產生佈局</div></div>
-            <div class="inspector" id="inspector">懸停格子查看判定</div>
+            <div class="section-head"><div><h2 data-i18n="boardHeading">農田配置</h2><p id="boardTitle" class="hint" data-i18n="boardIdleTitle">尚未開始搜尋</p></div><div class="mini-actions"><button id="follow" class="secondary active">跟隨推薦解</button><button id="copy" class="secondary" data-i18n="copyBtn">複製矩陣</button></div></div>
+            <div class="board-legend"><span><i class="dot s-dot"></i><span data-i18n="legendStrange">奇異</span></span><span><i class="dot f-dot"></i><span data-i18n="legendPlump">豐碩</span></span><button class="help" type="button" aria-label="農田操作說明" data-i18n-aria="boardHelpAria" data-tip="左下數字為奇異，右下為豐碩。點擊格子輪換作物，懸停查看三異種直線及同種鄰居。每種作物至少保留一格。手動配置可能不符合所設分數與不均度限制。" data-i18n-tip="boardHelpTip">?</button></div>
+            <div id="boardWrap" class="board-wrap"><svg id="board" xmlns="http://www.w3.org/2000/svg" role="group" aria-label="農田配置" data-i18n-aria="boardAria"></svg><div id="boardEmpty" class="empty" data-i18n="boardEmptyPrompt">按「快速探索」產生佈局</div></div>
+            <div class="inspector" id="inspector" data-i18n="inspectorIdle">懸停格子查看判定</div>
         </section>
         <section class="panel" id="paretoPanel">
-            <div class="section-head"><div class="label-line"><h2>Global Pareto Front</h2><button id="frontNote" class="help" type="button" aria-label="Pareto Front 說明" data-tip="跨候選形狀的已搜尋非支配解；可點圖或表格切換佈局。">?</button></div><span id="frontCount" class="pill">0 解</span></div>
+            <div class="section-head"><div class="label-line"><h2 data-i18n="frontHeading">Global Pareto Front</h2><button id="frontNote" class="help" type="button" aria-label="Pareto Front 說明" data-i18n-aria="frontHelpAria" data-tip="跨候選形狀的已搜尋非支配解；可點圖或表格切換佈局。" data-i18n-tip="frontHelpTip">?</button></div><span id="frontCount" class="pill">0 解</span></div>
             <div id="frontViewControls" class="front-view-controls" hidden>
-                <label for="frontView">顯示</label><select id="frontView"><option value="envelope">可行 S / F 外緣</option><option value="full">已保留可行解（S / F 投影）</option></select>
-                <label for="frontSort">排序</label><select id="frontSort"><option value="default">預設</option><option value="fairness">均勻度 V 由低至高</option><option value="sum">合計由高至低</option></select>
+                <label for="frontView" data-i18n="frontViewLabel">顯示</label><select id="frontView"><option value="envelope" data-i18n="frontViewEnvelope">可行 S / F 外緣</option><option value="full" data-i18n="frontViewFull">已保留可行解（S / F 投影）</option></select>
+                <label for="frontSort" data-i18n="frontSortLabel">排序</label><select id="frontSort"><option value="default" data-i18n="frontSortDefault">預設</option><option value="fairness" data-i18n="frontSortFairness">均勻度 V 由低至高</option><option value="sum" data-i18n="frontSortSum">合計由高至低</option></select>
             </div>
-            <div id="chartWrap"><div class="chart-legends"><div id="referenceLegend" class="reference-legend" hidden><i></i> 首輪無 V 限制外緣</div><div id="kneeLegend" class="reference-legend" hidden><button id="selectKnee" class="legend-button" type="button"><span class="knee-ring"></span> 推薦轉折點</button><button id="kneeHelp" class="help" type="button" aria-label="轉折點說明" data-tip="由目前可行外緣的正規化弦距估計。">?</button></div></div><svg id="chart" viewBox="0 0 620 300" role="group" aria-label="Pareto 散點圖"></svg><div id="varianceLegend" class="variance-legend" hidden><span>低 V（非常均衡）<b id="varianceLow"></b></span><i></i><span><span id="varianceHighLabel">最大 V（均衡）</span><b id="varianceHigh"></b></span></div></div>
-            <div class="table-scroll front-scroll" id="frontScroll"><table><thead id="frontHead"></thead><tbody id="frontBody"></tbody></table><div id="frontEmpty" class="empty small">等待首輪結果</div></div>
+            <div id="chartWrap"><div class="chart-legends"><div id="referenceLegend" class="reference-legend" hidden><i></i> <span data-i18n="refLegend">首輪無 V 限制外緣</span></div><div id="kneeLegend" class="reference-legend" hidden><button id="selectKnee" class="legend-button" type="button"><span class="knee-ring"></span> <span data-i18n="kneeLegend">推薦轉折點</span></button><button id="kneeHelp" class="help" type="button" aria-label="轉折點說明" data-i18n-aria="kneeHelpAria" data-tip="由目前可行外緣的正規化弦距估計。" data-i18n-tip="kneeHelpTip">?</button></div></div><svg id="chart" viewBox="0 0 620 300" role="group" aria-label="Pareto 散點圖" data-i18n-aria="chartAria"></svg><div id="varianceLegend" class="variance-legend" hidden><span><span data-i18n="varianceLowLabel">低 V（非常均衡）</span><b id="varianceLow"></b></span><i></i><span><span id="varianceHighLabel">最大 V（均衡）</span><b id="varianceHigh"></b></span></div></div>
+            <div class="table-scroll front-scroll" id="frontScroll"><table><thead id="frontHead"></thead><tbody id="frontBody"></tbody></table><div id="frontEmpty" class="empty small" data-i18n="frontEmptyWaiting">等待首輪結果</div></div>
         </section>
-        <section class="panel" id="shapePanel"><div class="section-head"><div><div class="label-line"><h2>候選農田形狀</h2><button class="help" type="button" aria-label="形狀篩選說明" data-tip="同時依奇異與豐碩的幾何上限採樣篩選，並排除旋轉與鏡射重複形狀；不是完整枚舉。">?</button></div><p id="shapeSummary" class="hint"></p></div></div><div id="shapeList" class="shape-list"></div></section>
+        <section class="panel" id="shapePanel"><div class="section-head"><div><div class="label-line"><h2 data-i18n="shapesHeading">候選農田形狀</h2><button class="help" type="button" aria-label="形狀篩選說明" data-i18n-aria="shapesHelpAria" data-tip="同時依奇異與豐碩的幾何上限採樣篩選，並排除旋轉與鏡射重複形狀；不是完整枚舉。" data-i18n-tip="shapesHelpTip">?</button></div><p id="shapeSummary" class="hint"></p></div></div><div id="shapeList" class="shape-list"></div></section>
     </section>
     <aside class="statistics">
-        <section class="panel"><div class="section-head"><h2>作物判定分布</h2><button class="help" type="button" aria-label="作物分布說明" data-tip="分數歸給實際被判定的農田格所種作物。下方平均為各種類總判定除以該種類種植格數。">?</button></div><div id="distribution"><div class="empty small">等待結果</div></div></section>
-        <section class="panel"><div class="label-line section-title"><h2>搜尋狀態</h2><button id="quickSummary" class="help" type="button" aria-label="首輪搜尋摘要" data-tip="等待首輪快速答案。">?</button></div><div class="search-status"><div><span>階段</span><b id="phaseLabel">就緒</b></div><div><span>已實算形狀</span><b id="solvedShapes">0</b></div><div><span>搜尋回合</span><b id="rounds">0</b></div><div><span>耗時</span><b id="elapsed">0.0 s</b></div><div><span>更新版本</span><b id="updates">0</b></div></div></section>
+        <section class="panel"><div class="section-head"><h2 data-i18n="distHeading">作物判定分布</h2><button class="help" type="button" aria-label="作物分布說明" data-i18n-aria="distHelpAria" data-tip="分數歸給實際被判定的農田格所種作物。下方平均為各種類總判定除以該種類種植格數。" data-i18n-tip="distHelpTip">?</button></div><div id="distribution"><div class="empty small" data-i18n="distWaiting">等待結果</div></div></section>
+        <section class="panel"><div class="label-line section-title"><h2 data-i18n="searchStatusHeading">搜尋狀態</h2><button id="quickSummary" class="help" type="button" aria-label="首輪搜尋摘要" data-i18n-aria="quickSummaryAria" data-tip="等待首輪快速答案。">?</button></div><div class="search-status"><div><span data-i18n="statPhase">階段</span><b id="phaseLabel">就緒</b></div><div><span data-i18n="statSolvedShapes">已實算形狀</span><b id="solvedShapes">0</b></div><div><span data-i18n="statRounds">搜尋回合</span><b id="rounds">0</b></div><div><span data-i18n="statElapsed">耗時</span><b id="elapsed">0.0 s</b></div><div><span data-i18n="statUpdates">更新版本</span><b id="updates">0</b></div></div></section>
     </aside>
 </main>
 

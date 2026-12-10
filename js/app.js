@@ -3,9 +3,16 @@ import { normalizeConfig, feasible } from './solver.js';
 import { fairnessVariance } from './pareto.js';
 import { explorationKey, previewObjectives } from './preview.js';
 import { inferRepositoryUrl } from './config.js';
+import { LANGUAGES, getLanguage, setLanguage, t, formatShapeLabel, formatError, applyStaticTranslations } from './i18n.js';
 const $ = id => document.getElementById(id);
-const COLORS = ['#248052', '#3763b3', '#b83b59', '#aa731e', '#157b8b', '#7952b0', '#a44e91', '#697b28'];
-const SYMBOLS = ['▲', '×', '●', '◆', '★', '■', '⬡', '✚'];
+const COLORS = [
+    '#248052', '#3763b3', '#b83b59', '#aa731e', '#157b8b', '#7952b0', '#a44e91', '#697b28',
+    '#cf5327', '#274378', '#824d29', '#0f79a3', '#c75d8e', '#4e6775', '#917612', '#872c48', '#5c546e'
+];
+const SYMBOLS = [
+    '▲', '×', '●', '◆', '★', '■', '⬡', '✚',
+    '▼', '△', '○', '◇', '☆', '□', '◈', '◎', '✦'
+];
 const fmt = (v, d = 2) => Number.isFinite(v) ? Number(v.toFixed(d)).toLocaleString('en-US', { maximumFractionDigits: d }) : '—';
 // UI state is deliberately independent of the worker's optimization state.
 let worker = null;
@@ -21,7 +28,13 @@ let follow = true;
 let manual = false;
 let hover = -1;
 let updateCount = 0;
-let quickSummary = '';
+let quickSummaryState = { key: 'quickSummaryWaiting', params: null };
+let statusState = { key: 'statusReady', params: null, kind: '' };
+let phaseKey = 'statusReady';
+let boardEmptyKey = 'boardEmptyPrompt';
+let boardTitleKey = 'boardIdleTitle';
+let inspectorKey = 'inspectorIdle';
+let shapesStateKey = 'shapesSampling';
 // The first pass is independent of the second pass. The UI keeps its
 // exploration pool so the variance slider can be changed without a new Worker.
 let exploration = null;
@@ -46,10 +59,19 @@ function toast(s) {
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => $('toast').hidden = true, 2600);
 }
-function status(msg, kind = '') {
+function setStatus(key, kind = '', params = null) {
+    statusState = { key, kind, params };
     const e = $('status');
     e.className = 'status' + (kind ? ' ' + kind : '');
-    e.querySelector('span').textContent = msg;
+    e.querySelector('span').textContent = t(key, params);
+}
+function setPhase(key) {
+    phaseKey = key;
+    $('phaseLabel').textContent = t(key);
+}
+function setQuickSummary(key, params = null) {
+    quickSummaryState = { key, params };
+    $('quickSummary').dataset.tip = t(key, params);
 }
 function currentMode() {
     return document.querySelector('input[name="mode"]:checked').value;
@@ -94,8 +116,8 @@ function updateMinimum() {
     $('minimum').max = maximum;
     $('minimumSlider').max = maximum;
     $('minimumSlider').value = value;
-    $('minimumAverage').textContent = `平均每格至少 ${fmt(value / landSize())} 次`;
-    $('minimumLabel').textContent = mode === 'thresholdF' ? '最低奇異判定' : '最低豐碩判定';
+    $('minimumAverage').textContent = t('minAverage', { avg: fmt(value / landSize()) });
+    $('minimumLabel').textContent = t(mode === 'thresholdF' ? 'minLabelStrange' : 'minLabelPlump');
 }
 function updateControls() {
     const k = +$('k').value;
@@ -103,7 +125,7 @@ function updateControls() {
     $('autoFields').hidden = !auto;
     $('rectFields').hidden = auto;
     $('shapeSearchFields').hidden = !auto;
-    $('kValue').textContent = `${k} 種`;
+    $('kValue').textContent = t('cropCountUnit', { k });
     $('legend').innerHTML = Array.from({ length: k }, (_, i) => `<span><i style="background:${COLORS[i]}"></i>${SYMBOLS[i]} T${i + 1}</span>`).join('');
     updateMinimum();
     updateStageControls();
@@ -139,7 +161,7 @@ function showSolution(sol, { auto = false, manualEdit = false } = {}) {
 }
 function updateFollow() {
     $('follow').classList.toggle('active', follow);
-    $('follow').textContent = follow ? '跟隨推薦解 ✓' : '跟隨推薦解';
+    $('follow').textContent = t(follow ? 'followBtnActive' : 'followBtn');
 }
 function isScorePareto() {
     return config?.mode === 'pareto';
@@ -154,9 +176,9 @@ function bestDefault() {
     return results.best;
 }
 function resetMetricTips() {
-    $('capSHelp').dataset.tip = '每棵作物檢查自身九宮格內的完整直線，三種作物互異即計一次。';
-    $('capFHelp').dataset.tip = '每棵作物檢查周遭八格，每棵同種作物計一次。';
-    $('uniformityHelp').dataset.tip = 'V = Var(Sᵢ) + Var(Fᵢ)。各作物的兩種判定總數分開計算母體變異數，不互相抵銷。V 越低越均勻。';
+    $('capSHelp').dataset.tip = t('capSTipBase');
+    $('capFHelp').dataset.tip = t('capFTipBase');
+    $('uniformityHelp').dataset.tip = t('uniformityTipBase');
 }
 function renderMetrics() {
     if (!tracker)
@@ -168,10 +190,10 @@ function renderMetrics() {
     $('avgS').textContent = fmt(s / n);
     $('avgF').textContent = fmt(f / n);
     $('avgSum').textContent = fmt((s + f) / n);
-    $('capSHelp').dataset.tip = `每棵作物檢查自身九宮格內的完整直線，三種作物互異即計一次。奇異幾何容量 ${model.capS} 次（平均 ${fmt(model.capS / n)} 次／格）；不保證可同時達成。`;
-    $('capFHelp').dataset.tip = `每棵作物檢查周遭八格，每棵同種作物計一次。豐碩幾何容量 ${model.capF} 次（平均 ${fmt(model.capF / n)} 次／格）；不保證可同時達成。`;
+    $('capSHelp').dataset.tip = t('capSTipDetail', { cap: model.capS, avg: fmt(model.capS / n) });
+    $('capFHelp').dataset.tip = t('capFTipDetail', { cap: model.capF, avg: fmt(model.capF / n) });
     const fairness = fairnessVariance(tracker);
-    $('uniformityHelp').dataset.tip = `V = Var(Sᵢ) + Var(Fᵢ)。各作物的兩種判定總數分開計算母體變異數，不互相抵銷。V 越低越均勻。\n奇異變異數：${fmt(variance(tracker.sCrop))}；豐碩變異數：${fmt(variance(tracker.fCrop))}。`;
+    $('uniformityHelp').dataset.tip = t('uniformityTipDetail', { varS: fmt(variance(tracker.sCrop)), varF: fmt(variance(tracker.fCrop)) });
     $('metricObjective').textContent = fmt(fairness);
     const limits = [];
     if (activeLimit != null) {
@@ -184,18 +206,18 @@ function renderMetrics() {
         limits.push(`S ≥ ${config.minS}`);
     }
     const valid = feasible(tracker, config);
-    $('metricObjectiveLabel').textContent = limits.length ? `${valid ? '符合' : '未達'} ${limits.join(' · ')}` : '越低越均勻';
+    $('metricObjectiveLabel').textContent = limits.length ? `${t(valid ? 'constraintMet' : 'constraintMissed')} ${limits.join(' · ')}` : t('objectiveLowerBetter');
     $('metricObjectiveLabel').classList.toggle('warning-text', !valid);
     const tags = [];
     if (manual)
-        tags.push('手動配置');
+        tags.push(t('tagManual'));
     else if (follow)
-        tags.push('自動跟隨');
+        tags.push(t('tagAutoFollow'));
     else
-        tags.push('已選定解');
+        tags.push(t('tagSelected'));
     if (config.requireAll && !tracker.allUsed())
-        tags.push('未使用全部作物');
-    $('boardTitle').textContent = `${selectedShape.label} · ${n} 格 · ${tags.join(' · ')}`;
+        tags.push(t('tagMissingCrop'));
+    $('boardTitle').textContent = `${formatShapeLabel(selectedShape)} · ${tags.join(' · ')}`;
 }
 function renderBoard() {
     if (!tracker)
@@ -212,7 +234,7 @@ function renderBoard() {
     let h = '';
     model.coords.forEach(([r, c], i) => {
         const x = pad + c * cell, y = pad + r * cell, v = grid[i], color = COLORS[v];
-        h += `<g class="farm-cell" data-i="${i}" tabindex="0" role="button" aria-label="第 ${r + 1} 列 ${c + 1} 行 T${v + 1}，奇異 ${sCell[i]}，豐碩 ${fCell[i]}"><rect class="tile-outline" x="${x + 2}" y="${y + 2}" width="54" height="54" rx="7" fill="${color}" fill-opacity=".21" stroke="${color}" stroke-width="1.1"/><text x="${x + 7}" y="${y + 13}" font-size="10" fill="#344b35" font-weight="700">T${v + 1}</text><text x="${x + 29}" y="${y + 35}" text-anchor="middle" fill="${color}" font-size="24" font-weight="800">${SYMBOLS[v]}</text><text x="${x + 8}" y="${y + 49}" fill="#215f3d" font-size="13" font-weight="800">${sCell[i]}</text><text x="${x + 50}" y="${y + 49}" text-anchor="end" fill="#865616" font-size="13" font-weight="800">${fCell[i]}</text></g>`;
+        h += `<g class="farm-cell" data-i="${i}" tabindex="0" role="button" aria-label="${t('cellAria', { r: r + 1, c: c + 1, crop: v + 1, s: sCell[i], f: fCell[i] })}"><rect class="tile-outline" x="${x + 2}" y="${y + 2}" width="54" height="54" rx="7" fill="${color}" fill-opacity=".21" stroke="${color}" stroke-width="1.1"/><text x="${x + 7}" y="${y + 13}" font-size="10" fill="#344b35" font-weight="700">T${v + 1}</text><text x="${x + 29}" y="${y + 35}" text-anchor="middle" fill="${color}" font-size="24" font-weight="800">${SYMBOLS[v]}</text><text x="${x + 8}" y="${y + 49}" fill="#215f3d" font-size="13" font-weight="800">${sCell[i]}</text><text x="${x + 50}" y="${y + 49}" text-anchor="end" fill="#865616" font-size="13" font-weight="800">${fCell[i]}</text></g>`;
     });
     svg.innerHTML = h + '<g id="overlay" pointer-events="none"></g>';
     renderHover(-1);
@@ -226,7 +248,8 @@ function renderHover(i) {
         return;
     if (i < 0) {
         o.innerHTML = '';
-        $('inspector').textContent = '懸停格子查看判定';
+        inspectorKey = 'inspectorIdle';
+        $('inspector').textContent = t(inspectorKey);
         return;
     }
     const { model, grid, sCell, fCell } = tracker;
@@ -246,14 +269,14 @@ function renderHover(i) {
     });
     h += `<rect x="${x - 26}" y="${y - 26}" width="52" height="52" rx="6" stroke="#244a30" stroke-width="2" fill="none"/>`;
     o.innerHTML = h;
-    $('inspector').innerHTML = `<b>(${r + 1}, ${c + 1}) · T${grid[i] + 1}</b>　<span class="s-color">奇異 ${sCell[i]} 條</span>　<span class="f-color">豐碩 ${fCell[i]} 個鄰居</span>　合計 ${sCell[i] + fCell[i]} 次`;
+    $('inspector').innerHTML = t('inspectorCell', { r: r + 1, c: c + 1, crop: grid[i] + 1, s: sCell[i], f: fCell[i], sum: sCell[i] + fCell[i] });
 }
 function manualChange(i) {
     if (!tracker || !selected)
         return;
     const g = Array.from(tracker.grid);
     if (tracker.count[g[i]] <= 1) {
-        toast('每種作物至少要保留一格。');
+        toast(t('toastNeedAllCrops'));
         return;
     }
     g[i] = (g[i] + 1) % config.k;
@@ -263,12 +286,14 @@ function manualChange(i) {
     renderShapes();
 }
 function renderDistribution() {
-    if (!tracker)
+    if (!tracker) {
+        $('distribution').innerHTML = `<div class="empty small">${t(exploration ? 'distNoFeasible' : 'distWaiting')}</div>`;
         return;
+    }
     const { sCrop, fCrop, count } = tracker, max = Math.max(1, ...Array.from(sCrop, (x, i) => x + fCrop[i]));
     $('distribution').innerHTML = Array.from(sCrop, (s, i) => {
         const f = fCrop[i], n = count[i], sum = s + f;
-        return `<div class="dist-row"><div class="dist-head"><b><i class="crop-dot" style="background:${COLORS[i]}"></i>T${i + 1} ${SYMBOLS[i]}</b><span>${n} 格 · ${fmt(n / tracker.model.n * 100, 1)}%</span></div><div class="dist-bar"><i style="width:${100 * s / max}%;background:var(--s)"></i><i style="width:${100 * f / max}%;background:var(--f)"></i></div><div class="dist-counts"><span class="row-label">總計</span><span class="s-color">S ${s}</span><span class="f-color">F ${f}</span><b>合 ${sum}</b></div><div class="dist-detail"><span class="row-label">平均</span><span class="s-color">${n ? fmt(s / n) : '—'}</span><span class="f-color">${n ? fmt(f / n) : '—'}</span><b>${n ? fmt(sum / n) : '—'}</b></div></div>`;
+        return `<div class="dist-row"><div class="dist-head"><b><i class="crop-dot" style="background:${COLORS[i]}"></i>T${i + 1} ${SYMBOLS[i]}</b><span>${t('distTilesPct', { n, pct: fmt(n / tracker.model.n * 100, 1) })}</span></div><div class="dist-bar"><i style="width:${100 * s / max}%;background:var(--s)"></i><i style="width:${100 * f / max}%;background:var(--f)"></i></div><div class="dist-counts"><span class="row-label">${t('distTotal')}</span><span class="s-color">S ${s}</span><span class="f-color">F ${f}</span><b>${t('distSum', { sum })}</b></div><div class="dist-detail"><span class="row-label">${t('distAvg')}</span><span class="s-color">${n ? fmt(s / n) : '—'}</span><span class="f-color">${n ? fmt(f / n) : '—'}</span><b>${n ? fmt(sum / n) : '—'}</b></div></div>`;
     }).join('');
 }
 // The 2D envelope is separate from the quick-exploration projection.
@@ -308,14 +333,14 @@ function renderKnee() {
     if (!knee)
         return;
     const point = knee.solution;
-    $('kneeHelp').dataset.tip = `S ${point.s} · F ${point.f} · 合計 ${point.s + point.f} · V ${fmt(point.fairness)}。由目前可行二維外緣的正規化弦距估計；此為啟發式推薦。`;
+    $('kneeHelp').dataset.tip = t('kneeTipDetail', { s: point.s, f: point.f, sum: point.s + point.f, v: fmt(point.fairness) });
 }
 function renderFront() {
     const fullFairness = $('frontView').value === 'full';
     $('paretoPanel').hidden = false;
     $('frontViewControls').hidden = false;
     const solutions = visibleFront();
-    const labels = ['奇異 S', '豐碩 F'];
+    const labels = [t('chartAxisS'), t('chartAxisF')];
     const knee = isScorePareto() ? results?.knee?.solution : null;
     const kneeKey = solutionKey(knee);
     const activeKey = solutionKey(selected);
@@ -324,31 +349,32 @@ function renderFront() {
     const varianceHigh = activeLimit ?? Math.max(0, ...solutions.map(point => point.fairness), knee?.fairness ?? 0);
     renderKnee();
     $('referenceLegend').hidden = !(originalEnvelope.length > 1 && (activeLimit != null || config?.mode !== 'pareto'));
-    $('frontCount').textContent = `${solutions.length} 解${activeLimit == null ? '' : ` · V ≤ ${fmt(activeLimit, 4)}`}`;
+    $('frontCount').textContent = activeLimit == null
+        ? t('frontCount', { count: solutions.length })
+        : t('frontCountCap', { count: solutions.length, cap: fmt(activeLimit, 4) });
     $('frontEmpty').hidden = solutions.length > 0;
-    $('frontEmpty').textContent = exploration ? '尚未找到符合限制的配置' : '等待首輪結果';
-    $('frontHead').innerHTML = '<tr><th>解</th><th>奇異 S</th><th>豐碩 F</th><th>合計</th><th>均勻度 V ↓</th><th>形狀</th></tr>';
+    $('frontEmpty').textContent = t(exploration ? 'frontEmptyNone' : 'frontEmptyWaiting');
+    $('frontHead').innerHTML = `<tr><th>${t('frontHeadSol')}</th><th>${t('frontHeadS')}</th><th>${t('frontHeadF')}</th><th>${t('frontHeadSum')}</th><th>${t('frontHeadV')}</th><th>${t('frontHeadShape')}</th></tr>`;
     const scrollTop = $('frontScroll').scrollTop;
     $('frontBody').innerHTML = solutions.map((point, index) => {
         const key = solutionKey(point);
         const isKnee = key === kneeKey;
         const isSelected = !manual && key === activeKey;
-        const shapeLabel = shapes.find(shape => shape.id === point.shapeId)?.label.split(' · ')[0] || '';
+        const shape = shapes.find(item => item.id === point.shapeId);
+        const shapeLabel = shape ? formatShapeLabel(shape) : '';
         return `<tr class="front-row ${isSelected ? 'selected' : ''}" data-index="${index}" tabindex="0">
-            <td>#${index + 1}${isKnee ? ' <span class="knee-ring small-ring" title="推薦轉折點"></span>' : ''}</td>
+            <td>#${index + 1}${isKnee ? ` <span class="knee-ring small-ring" title="${t('kneeLegend')}"></span>` : ''}</td>
             ${pointValues(point).map(value => `<td>${fmt(value)}</td>`).join('')}
             <td>${point.s + point.f}</td><td>${fmt(point.fairness)}</td>
             <td>${shapeLabel}</td></tr>`;
     }).join('');
     $('frontScroll').scrollTop = scrollTop;
-    $('frontNote').dataset.tip = fullFairness
-        ? '已探索且符合限制的配置投影，可能包含被其他可行解支配的點。'
-        : '目前符合限制的 S / F 非支配外緣；同分保留已知最低 V。淡色虛線是首輪無限制外緣。結果為啟發式近似，不保證全域最優。';
+    $('frontNote').dataset.tip = t(fullFairness ? 'frontNoteFull' : 'frontNoteEnvelope');
     $('chartWrap').hidden = false;
     $('varianceLegend').hidden = !solutions.length;
     $('varianceLow').textContent = fmt(varianceLow);
     $('varianceHigh').textContent = fmt(varianceHigh);
-    $('varianceHighLabel').textContent = activeLimit == null ? '最大 V（搜尋範圍）' : '最大 V（均衡）';
+    $('varianceHighLabel').textContent = t(activeLimit == null ? 'varianceHighRangeLabel' : 'varianceHighCapLabel');
     renderFrontChart(solutions, labels, pointValues, knee, fullFairness, varianceLow, varianceHigh);
 }
 function renderFrontChart(solutions, labels, pointValues, knee, fullFairness, varianceLow, varianceHigh) {
@@ -394,30 +420,36 @@ function renderFrontChart(solutions, labels, pointValues, knee, fullFairness, va
             continue;
         }
         const color = colorForVariance(point.fairness, varianceLow, varianceHigh);
-        svg += `<circle class="chart-point" data-index="${index}" tabindex="0" role="button" aria-label="解 ${index + 1}: ${x}, ${y}, V ${fmt(point.fairness)}"
+        svg += `<circle class="chart-point" data-index="${index}" tabindex="0" role="button" aria-label="${t('chartPointAria', { index: index + 1, x, y, v: fmt(point.fairness) })}"
             cx="${X(x)}" cy="${Y(y)}" r="${isSelected ? 6 : 4}" fill="${color}"
             stroke="${isSelected ? '#213e29' : '#fffdf3'}" stroke-width="${isSelected ? 2 : 1}">
-            <title>#${index + 1} · ${labels[0]} ${x} · ${labels[1]} ${y} · V ${fmt(point.fairness)}</title></circle>`;
+            <title>${t('chartPointTitle', { index: index + 1, labelX: labels[0], x, labelY: labels[1], y, v: fmt(point.fairness) })}</title></circle>`;
     }
     if (knee) {
         const x = X(knee.s), y = Y(knee.f);
         const isSelected = !manual && kneeKey === activeKey;
         // Draw a filled ring, not a floating text label. The inner point
         // still encodes V; the dark outer ring identifies the recommendation.
-        svg += `<g data-knee="true" class="chart-point knee-point" tabindex="0" role="button" aria-label="檢視推薦轉折點">
+        svg += `<g data-knee="true" class="chart-point knee-point" tabindex="0" role="button" aria-label="${t('chartKneeAria')}">
             <circle class="knee-outer" cx="${x}" cy="${y}" r="${isSelected ? 9 : 8}" fill="#2d7445" stroke="${isSelected ? '#183d27' : '#fffdf3'}" stroke-width="1.5"/>
             <circle cx="${x}" cy="${y}" r="5" fill="${colorForVariance(knee.fairness, varianceLow, varianceHigh)}" stroke="#fffdf3" stroke-width="1.5" pointer-events="none"/>
-            <title>推薦轉折點 · S ${knee.s} · F ${knee.f} · V ${fmt(knee.fairness)}</title></g>`;
+            <title>${t('chartKneeTitle', { s: knee.s, f: knee.f, v: fmt(knee.fairness) })}</title></g>`;
     }
     $('chart').innerHTML = svg;
 }
 function renderShapes() {
+    if (!shapes.length) {
+        $('shapeSummary').textContent = t(shapesStateKey);
+        $('shapeList').innerHTML = '';
+        return;
+    }
     const solved = new Map((results?.byShape || []).map((s, i) => [s.shapeId, { s, rank: i + 1 }]));
     const a = [...shapes].sort((p, q) => (solved.get(p.id)?.rank ?? 9999) - (solved.get(q.id)?.rank ?? 9999));
-    $('shapeSummary').textContent = `採樣去重 ${sampled} 種 · 首輪 ${quickCount} 種 · 候選 ${shapes.length} 種 · 已實算 ${solved.size} 種`;
+    $('shapeSummary').textContent = t('shapesSummary', { sampled, quick: quickCount, total: shapes.length, solved: solved.size });
     $('shapeList').innerHTML = a.map(sh => {
         const found = solved.get(sh.id), sol = found?.s, fill = selectedShape?.id === sh.id ? '#2d7445' : '#8eac79', svg = `<svg viewBox="0 0 ${sh.cols * 8} ${sh.rows * 8}" aria-hidden="true">${sh.coords.map(([r, c]) => `<rect x="${c * 8}" y="${r * 8}" width="7" height="7" rx="1" fill="${fill}"/>`).join('')}</svg>`;
-        return `<button class="shape-card ${selectedShape?.id === sh.id ? 'selected' : ''}" data-shape="${sh.id}" ${sol ? '' : 'disabled'}>${svg}<div><b>${found ? '#' + found.rank + ' ' : ''}${sh.label}</b><small>上限 S ${sh.capS} · F ${sh.capF}</small><small>${sol ? `實算 ${sol.s} + ${sol.f} = ${sol.s + sol.f}` : '尚未實算'}</small></div></button>`;
+        const solText = sol ? t('shapeSolved', { s: sol.s, f: sol.f, sum: sol.s + sol.f }) : t('shapeUnsolved');
+        return `<button class="shape-card ${selectedShape?.id === sh.id ? 'selected' : ''}" data-shape="${sh.id}" ${sol ? '' : 'disabled'}>${svg}<div><b>${found ? '#' + found.rank + ' ' : ''}${formatShapeLabel(sh)}</b><small>${t('shapeCap', { capS: sh.capS, capF: sh.capF })}</small><small>${solText}</small></div></button>`;
     }).join('');
 }
 function resetDisplay() {
@@ -433,17 +465,20 @@ function resetDisplay() {
     updateFollow();
     $('board').innerHTML = '';
     $('boardEmpty').hidden = false;
-    $('boardTitle').textContent = '等待搜尋結果';
+    boardTitleKey = 'boardWaitingTitle';
+    $('boardTitle').textContent = t(boardTitleKey);
     resetMetricTips();
-    $('distribution').innerHTML = '<div class="empty small">等待結果</div>';
+    $('distribution').innerHTML = `<div class="empty small">${t('distWaiting')}</div>`;
     $('shapeList').innerHTML = '';
-    $('shapeSummary').textContent = '正在取樣候選形狀…';
+    shapesStateKey = 'shapesSampling';
+    $('shapeSummary').textContent = t(shapesStateKey);
     ['metricS', 'metricF', 'metricSum', 'metricObjective', 'avgS', 'avgF', 'avgSum', 'metricObjectiveLabel'].forEach(x => $(x).textContent = '—');
-    $('inspector').textContent = '懸停任一格可檢視判定。';
-    $('quickSummary').dataset.tip = '等待首輪快速答案。';
+    inspectorKey = 'inspectorWaiting';
+    $('inspector').textContent = t(inspectorKey);
+    setQuickSummary('quickSummaryWaiting');
     ['solvedShapes', 'rounds', 'updates'].forEach(x => $(x).textContent = '0');
     $('elapsed').textContent = '0.0 s';
-    $('phaseLabel').textContent = '形狀採樣';
+    setPhase('phaseSampling');
     $('progress').style.width = '5%';
     renderFront();
 }
@@ -477,10 +512,13 @@ function updateStageControls() {
     $('vLimit').disabled = !ready || $('allV').checked;
     $('useKneeV').disabled = !ready || !exploration?.knee;
     if (exploration && !ready && !busy) {
-        $('vSummary').textContent = '農田設定已變更，請重新快速探索。';
+        $('vSummary').textContent = t('vSummaryChanged');
     }
     else if (ready) {
         updateVarianceSummary();
+    }
+    else if (!exploration && !busy) {
+        $('vSummary').textContent = t('vSummaryInitial');
     }
 }
 function collectPoints(message) {
@@ -502,20 +540,22 @@ function updateVarianceSummary() {
         return;
     }
     const count = results?.front?.length || results?.envelope?.length || 0;
-    const prefix = activeLimit == null ? 'V 無限制' : `V ≤ ${fmt(activeLimit, 4)}`;
-    $('vSummary').textContent = count ? `${prefix} · ${count} 個符合條件的已知解`
-        : `${prefix} · 尚未找到可行解，可嘗試深度搜尋。`;
+    const prefix = activeLimit == null ? t('vUnlimited') : `V ≤ ${fmt(activeLimit, 4)}`;
+    $('vSummary').textContent = count ? t('vSummaryMatch', { prefix, count }) : t('vSummaryEmpty', { prefix });
 }
 function clearSelection() {
     selected = selectedShape = tracker = null;
     manual = false;
     $('board').innerHTML = '';
     $('boardEmpty').hidden = false;
-    $('boardTitle').textContent = '尚未找到符合限制的配置';
-    $('inspector').textContent = '尚未找到可行配置';
-    $('boardEmpty').textContent = '尚未找到可行解，可放寬限制或開始深度搜尋';
+    boardTitleKey = 'boardNoFeasibleTitle';
+    inspectorKey = 'inspectorNoFeasible';
+    boardEmptyKey = 'boardEmptyNoFeasible';
+    $('boardTitle').textContent = t(boardTitleKey);
+    $('inspector').textContent = t(inspectorKey);
+    $('boardEmpty').textContent = t(boardEmptyKey);
     resetMetricTips();
-    $('distribution').innerHTML = '<div class="empty small">尚未找到可行解</div>';
+    $('distribution').innerHTML = `<div class="empty small">${t('distNoFeasible')}</div>`;
     for (const id of ['metricS', 'metricF', 'metricSum', 'avgS', 'avgF', 'avgSum', 'metricObjective', 'metricObjectiveLabel']) {
         $(id).textContent = '—';
     }
@@ -583,21 +623,21 @@ function stopRun(user = true) {
     }
     finishRun(lastWorkerMessage);
     if (user) {
-        status('已停止 · 保留結果');
-        $('phaseLabel').textContent = '手動停止';
-        toast('已保留目前找到的解');
+        setStatus('statusStopped');
+        setPhase('phaseStopped');
+        toast(t('toastStopped'));
     }
 }
 function launch(configForWorker, kind, resume = null) {
     runKind = kind;
     lastWorkerMessage = null;
-    status(kind === 'quick' ? '快速探索中…' : '載入候選解…', 'busy');
+    setStatus(kind === 'quick' ? 'statusQuickLaunching' : 'statusDeepLaunching', 'busy');
     try {
         worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
     }
     catch (error) {
-        status('無法建立 Worker', 'error');
-        toast('請透過 HTTP 網站開啟，不要直接雙擊 HTML。');
+        setStatus('statusWorkerInitError', 'error');
+        toast(t('toastWorkerHttp'));
         runKind = null;
         updateStageControls();
         return;
@@ -606,13 +646,13 @@ function launch(configForWorker, kind, resume = null) {
     worker.onmessage = ({ data: message }) => {
         if (message.type === 'error') {
             console.error(message.message);
-            status('求解失敗', 'error');
+            setStatus('statusError', 'error');
             toast(message.message.split('\n')[0]);
             stopRun(false);
             return;
         }
         if (message.type === 'status') {
-            status(message.message, 'busy');
+            setStatus(message.code || 'statusQuickLaunching', 'busy');
             return;
         }
         if (message.type === 'shapes') {
@@ -647,20 +687,29 @@ function launch(configForWorker, kind, resume = null) {
         $('rounds').textContent = message.tries;
         $('solvedShapes').textContent = `${message.doneShapes} / ${shapes.length}`;
         $('elapsed').textContent = `${message.elapsed.toFixed(1)} s`;
-        const phase = { quick: '首輪模擬退火', quickDone: '快速探索完成', deep: '區塊深化搜尋', done: '完成' }[message.phase];
-        $('phaseLabel').textContent = phase;
+        const phaseMap = { quick: 'phaseQuick', quickDone: 'phaseQuickDone', deep: 'phaseDeep', done: 'phaseDone' };
+        setPhase(phaseMap[message.phase] || 'phaseDone');
         if (message.phase === 'quickDone') {
             const point = message.knee?.solution || message.best;
-            quickSummary = point ? `首輪答案：S ${point.s}、F ${point.f}、合計 ${point.s + point.f}、V ${fmt(point.fairness)}；${message.front.length} 個非支配解。` : '首輪未找到解。';
-            $('quickSummary').dataset.tip = quickSummary;
+            if (point) {
+                setQuickSummary('quickSummaryDone', { s: point.s, f: point.f, sum: point.s + point.f, v: fmt(point.fairness), count: message.front.length });
+            }
+            else {
+                setQuickSummary('quickSummaryNone');
+            }
         }
         if (message.phase === 'quick' || message.phase === 'quickDone') {
             $('progress').style.width = `${5 + 95 * message.doneShapes / Math.max(1, quickCount)}%`;
-            status('快速退火…', 'busy');
+            setStatus('statusQuickAnnealing', 'busy');
         }
         else if (message.phase === 'deep') {
             $('progress').style.width = `${100 * Math.min(1, message.deepElapsed / Math.max(1, message.deepBudget))}%`;
-            status(activeLimit == null ? '背景深化 · 即時更新' : `深化中 · V ≤ ${fmt(activeLimit, 4)}`, 'busy');
+            if (activeLimit == null) {
+                setStatus('statusDeepUnlimited', 'busy');
+            }
+            else {
+                setStatus('statusDeepCapped', 'busy', { cap: fmt(activeLimit, 4) });
+            }
         }
         if (results.best) {
             if (follow || !selected || !tracker || !feasible(tracker, config))
@@ -675,15 +724,15 @@ function launch(configForWorker, kind, resume = null) {
             const quick = kind === 'quick';
             finishRun(message);
             $('progress').style.width = '100%';
-            $('phaseLabel').textContent = quick ? '探索完成' : '深化完成';
-            status(quick ? '探索完成 · 可調整限制' : message.best ? '深化完成' : '尚未找到可行解');
+            setPhase(quick ? 'phaseDoneQuick' : 'phaseDoneDeep');
+            setStatus(quick ? 'statusQuickDone' : message.best ? 'statusDeepDone' : 'statusDeepNoFeasible');
             updateVarianceSummary();
         }
     };
     worker.onerror = error => {
         console.error(error);
-        status('Worker 啟動失敗', 'error');
-        toast('請透過 HTTP/GitHub Pages 開啟網站。');
+        setStatus('statusWorkerStartError', 'error');
+        toast(t('toastWorkerHttpError'));
         stopRun(false);
     };
     worker.postMessage({ type: 'start', config: configForWorker, resume });
@@ -696,7 +745,7 @@ function startRun() {
         config = normalizeConfig(inputs());
     }
     catch (error) {
-        toast(error.message);
+        toast(formatError(error));
         return;
     }
     configuredKey = explorationKey(config);
@@ -707,17 +756,18 @@ function startRun() {
     activeLimit = config.maxV;
     sampled = quickCount = updateCount = 0;
     resetDisplay();
-    $('boardEmpty').textContent = '快速探索中…';
-    $('vSummary').textContent = '快速探索中…';
+    boardEmptyKey = 'boardEmptyExploring';
+    $('boardEmpty').textContent = t(boardEmptyKey);
+    $('vSummary').textContent = t('vSummaryExploring');
     launch({ ...config, mode: 'fairPareto', maxV: null, depth: 0, reserveDepth: true }, 'quick');
 }
 function startDeep() {
     if (worker || !settingsMatch()) {
-        toast('農田設定已變更，請先快速探索。');
+        toast(t('toastSettingsChanged'));
         return;
     }
     if (!$('allV').checked && ($('vLimit').value === '' || !Number.isFinite(+$('vLimit').value) || +$('vLimit').value < 0)) {
-        toast('請輸入非負的 V 上限。');
+        toast(t('toastInvalidV'));
         return;
     }
     applyPreview();
@@ -727,7 +777,7 @@ function startDeep() {
     updateFollow();
     const deeper = { ...config, depth: +$('depth').value };
     $('progress').style.width = '0%';
-    $('phaseLabel').textContent = '載入候選解';
+    setPhase('phaseLoadingSeeds');
     launch(deeper, 'deep', { shapes, sampled, seeds });
 }
 $('run').addEventListener('click', startRun);
@@ -878,16 +928,16 @@ $('copy').addEventListener('click', async () => {
     const text = a.map(r => r.join('\t')).join('\n');
     try {
         await navigator.clipboard.writeText(text);
-        toast('已複製農田矩陣');
+        toast(t('toastCopied'));
     }
     catch {
-        const t = document.createElement('textarea');
-        t.value = text;
-        document.body.append(t);
-        t.select();
+        const tArea = document.createElement('textarea');
+        tArea.value = text;
+        document.body.append(tArea);
+        tArea.select();
         const ok = document.execCommand('copy');
-        t.remove();
-        toast(ok ? '已複製農田矩陣' : '無法複製，請確認瀏覽器的剪貼簿權限');
+        tArea.remove();
+        toast(t(ok ? 'toastCopied' : 'toastCopyFailed'));
     }
 });
 let resizeTimer;
@@ -952,13 +1002,45 @@ document.addEventListener('keydown', event => {
 });
 window.addEventListener('scroll', hideTip, true);
 window.addEventListener('resize', hideTip);
+function refreshLanguage() {
+    applyStaticTranslations();
+    if (!repoUrl) {
+        $('repoLink').title = t('repoUnsetTitle');
+    }
+    setStatus(statusState.key, statusState.kind, statusState.params);
+    setPhase(phaseKey);
+    setQuickSummary(quickSummaryState.key, quickSummaryState.params);
+    updateControls();
+    updateFollow();
+    if (tracker) {
+        renderBoard();
+        renderHover(hover);
+        renderMetrics();
+    }
+    else {
+        resetMetricTips();
+        $('boardTitle').textContent = t(boardTitleKey);
+        $('boardEmpty').textContent = t(boardEmptyKey);
+        $('inspector').textContent = t(inspectorKey);
+    }
+    renderDistribution();
+    renderFront();
+    renderShapes();
+}
+const langSelect = $('lang');
+langSelect.innerHTML = LANGUAGES.map(({ code, label }) => `<option value="${code}">${label}</option>`).join('');
+langSelect.value = getLanguage();
+langSelect.addEventListener('change', () => {
+    setLanguage(langSelect.value);
+    refreshLanguage();
+});
 const repoUrl = inferRepositoryUrl(window.location);
 if (repoUrl) {
     $('repoLink').href = repoUrl;
 }
 else {
     $('repoLink').setAttribute('aria-disabled', 'true');
-    $('repoLink').title = '請在 js/config.js 設定 GitHub repository URL';
+    $('repoLink').title = t('repoUnsetTitle');
 }
-updateControls();
+refreshLanguage();
 startRun();
